@@ -189,5 +189,5 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Generated benchmark outputs (run locally, don't commit)
-data/benchmark_results.json
-reports/benchmark_chart.png
+data/benchmark_results*.json
+reports/benchmark_chart*.png

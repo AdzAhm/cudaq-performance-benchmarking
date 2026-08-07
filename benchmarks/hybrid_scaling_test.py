@@ -4,8 +4,32 @@ import json
 import os
 import argparse
 import statistics
+import platform
+import subprocess
 import yaml
 import cudaq
+
+
+def get_system_info():
+    """Collect system metadata for reproducibility."""
+    info = {
+        "hostname": platform.node(),
+        "cpu": platform.processor() or platform.machine(),
+        "os": f"{platform.system()} {platform.release()}",
+        "python_version": platform.python_version(),
+        "cudaq_version": getattr(cudaq, '__version__', 'unknown'),
+    }
+    # Try to capture GPU name via nvidia-smi
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=5
+        )
+        if result.returncode == 0:
+            info["gpu_name"] = result.stdout.strip()
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+    return info
 
 # 1. GHZ Circuit
 @cudaq.kernel
@@ -68,11 +92,13 @@ def run_benchmark(target: str, circuit_name: str, min_q: int, max_q: int, step: 
             trial_times.append(elapsed)
 
         mean_time = statistics.mean(trial_times)
+        median_time = statistics.median(trial_times)
         std_time = statistics.stdev(trial_times) if num_trials > 1 else 0.0
         min_time = min(trial_times)
 
         latencies[n] = {
             "mean": mean_time,
+            "median": median_time,
             "std": std_time,
             "min": min_time,
             "raw": trial_times
@@ -165,7 +191,8 @@ if __name__ == "__main__":
                 "evolution_only": evolution_only,
                 "noise_probability": noise_prob,
                 "precision": precision,
-                "timestamp": time.time()
+                "timestamp": time.time(),
+                "system": get_system_info()
             },
             "results": all_results
         }

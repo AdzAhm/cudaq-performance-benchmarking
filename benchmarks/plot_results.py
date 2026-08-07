@@ -1,25 +1,18 @@
 import json
 import os
+import sys
 import argparse
 from pathlib import Path
 import matplotlib.pyplot as plt
 from collections import defaultdict
 
-def extract_values(data_dict, qubits):
-    """Extract mean/std values from either new multi-trial or legacy flat format."""
-    means = []
-    stds = []
-    for q in qubits:
-        val = data_dict[str(q)]
-        if isinstance(val, dict):
-            # New multi-trial format
-            means.append(val["mean"])
-            stds.append(val.get("std", 0.0))
-        else:
-            # Legacy flat format (single float)
-            means.append(val)
-            stds.append(0.0)
-    return means, stds
+# Add project root to path so we can import the shared utils module
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from utils import extract_values, COLORS, MARKER_STYLES
+
+
 
 def main():
     parser = argparse.ArgumentParser(description="Plot benchmark results")
@@ -75,8 +68,8 @@ def main():
         y_label_base += ' [Includes Sampling]'
 
     # Color palette with better contrast
-    colors = ['#E63946', '#2A9D8F', '#264653', '#E9C46A', '#F4A261', '#6A0572', '#1B998B']
-    marker_styles = ['o', 's', '^', 'd', 'v', 'p', '*']
+    colors = COLORS
+    marker_styles = MARKER_STYLES
 
     for circuit, keys in circuit_groups.items():
         # Find common qubit range across targets for this circuit
