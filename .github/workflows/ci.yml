@@ -37,7 +37,7 @@ jobs:
 
       - name: Install test dependencies
         run: |
-          pip install pytest matplotlib pyyaml
+          pip install pytest matplotlib pyyaml streamlit plotly pandas
 
       - name: Run tests
         run: pytest tests/ -v --tb=short

@@ -1,6 +1,5 @@
 import streamlit as st
 import json
-import os
 import sys
 import glob
 from pathlib import Path
@@ -12,7 +11,7 @@ PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from utils import extract_value, extract_std, extract_values, parse_result_keys, COLORS
+from utils import extract_value, extract_std, extract_values, parse_result_keys, COLORS  # noqa: E402
 
 
 def hex_to_rgba(hex_color: str, alpha: float = 0.15) -> str:
@@ -29,7 +28,7 @@ st.markdown("Analyze CPU vs GPU vs Multi-GPU scaling across different quantum ci
 
 # Load datasets using robust path resolution
 DATA_DIR = str(Path(__file__).resolve().parent.parent / "data")
-json_files = glob.glob(os.path.join(DATA_DIR, "*.json"))
+json_files = glob.glob(str(Path(DATA_DIR) / "*.json"))
 
 if not json_files:
     st.error(f"No JSON benchmark data found in {DATA_DIR}/ directory. Please run the benchmarks first.")
