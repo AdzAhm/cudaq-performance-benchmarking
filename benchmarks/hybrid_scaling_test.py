@@ -1,13 +1,14 @@
 # ruff: noqa: F821
-import time
+import argparse
 import json
 import os
-import argparse
-import statistics
 import platform
+import statistics
 import subprocess
-import yaml
+import time
+
 import cudaq
+import yaml
 
 
 def get_system_info():
@@ -23,7 +24,7 @@ def get_system_info():
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True, timeout=5, check=False
         )
         if result.returncode == 0:
             info["gpu_name"] = result.stdout.strip()
@@ -178,7 +179,7 @@ if __name__ == "__main__":
             key = f"{target}_{circuit}"
             try:
                 all_results[key] = run_benchmark(target, circuit, min_qubits, max_qubits, step, shots, num_trials, evolution_only, noise_model)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 if rank == 0:
                     print(f"Skipping {key} due to error: {e}")
 

@@ -1,17 +1,17 @@
+import argparse
 import json
 import os
 import sys
-import argparse
-from pathlib import Path
-import matplotlib.pyplot as plt
 from collections import defaultdict
+from pathlib import Path
+
+import matplotlib.pyplot as plt
 
 # Add project root to path so we can import the shared utils module
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from utils import extract_values, COLORS, MARKER_STYLES  # noqa: E402
-
+from utils import COLORS, MARKER_STYLES, extract_values
 
 
 def main():
@@ -49,7 +49,7 @@ def main():
     # Group by circuit
     # Assumes key format: target_circuit (e.g., nvidia_ghz)
     circuit_groups = defaultdict(list)
-    for key in results.keys():
+    for key in results:
         if "_" in key:
             target, circuit = key.rsplit('_', 1)
             circuit_groups[circuit].append((key, target))
@@ -73,7 +73,7 @@ def main():
 
     for circuit, keys in circuit_groups.items():
         # Find common qubit range across targets for this circuit
-        qubit_sets = [set(int(k) for k in results[full_key].keys()) for full_key, _ in keys]
+        qubit_sets = [{int(k) for k in results[full_key]} for full_key, _ in keys]
         common_qubits = sorted(set.intersection(*qubit_sets))
 
         if not common_qubits:

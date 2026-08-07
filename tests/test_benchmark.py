@@ -7,13 +7,15 @@ construction, and output filename logic WITHOUT requiring a GPU or cudaq runtime
 
 # Force non-interactive backend before any matplotlib import
 import matplotlib
+
 matplotlib.use("Agg")
 
 import json
 import os
 import sys
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from typing import ClassVar
+from unittest.mock import MagicMock, patch
 
 # Add project root to path so we can import benchmarks modules
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +77,7 @@ class TestConfigLoading:
 class TestJsonSchema:
     """Validate the expected output JSON schema from benchmark runs."""
 
-    SAMPLE_NEW_FORMAT = {
+    SAMPLE_NEW_FORMAT: ClassVar[dict] = {
         "metadata": {
             "shots": 500,
             "num_trials": 3,
@@ -92,7 +94,7 @@ class TestJsonSchema:
         }
     }
 
-    SAMPLE_LEGACY_FORMAT = {
+    SAMPLE_LEGACY_FORMAT: ClassVar[dict] = {
         "metadata": {
             "shots": 500,
             "evolution_only": False,
@@ -131,7 +133,7 @@ class TestJsonSchema:
         assert isinstance(result_entry, float)
 
     def test_result_keys_follow_target_circuit_pattern(self):
-        for key in self.SAMPLE_NEW_FORMAT["results"].keys():
+        for key in self.SAMPLE_NEW_FORMAT["results"]:
             assert "_" in key, f"Key '{key}' does not follow target_circuit pattern"
             target, circuit = key.rsplit("_", 1)
             assert len(target) > 0

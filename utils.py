@@ -49,7 +49,7 @@ def parse_result_keys(results: dict) -> tuple[set[str], set[str]]:
     """
     circuits: set[str] = set()
     targets: set[str] = set()
-    for key in results.keys():
+    for key in results:
         if "_" in key:
             t, c = key.rsplit('_', 1)
             circuits.add(c)

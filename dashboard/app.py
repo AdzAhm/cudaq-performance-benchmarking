@@ -1,17 +1,24 @@
-import streamlit as st
+import glob
 import json
 import sys
-import glob
 from pathlib import Path
-import plotly.graph_objects as go
+
 import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
 
 # Ensure project root is importable (handles running from any cwd)
 PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from utils import extract_value, extract_std, extract_values, parse_result_keys, COLORS  # noqa: E402
+from utils import (
+    COLORS,
+    extract_std,
+    extract_value,
+    extract_values,
+    parse_result_keys,
+)
 
 
 def hex_to_rgba(hex_color: str, alpha: float = 0.15) -> str:
@@ -42,7 +49,7 @@ for file in json_files:
             data = json.load(f)
             precision = data.get("metadata", {}).get("precision", "Unknown")
             all_data.append({"file": file, "data": data, "precision": precision})
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         st.warning(f"Failed to load {file}: {e}")
 
 if not all_data:
@@ -60,8 +67,8 @@ metadata = active_dataset.get("metadata", {})
 
 # Parse circuits and targets using shared utility
 circuits, targets = parse_result_keys(results)
-circuits = sorted(list(circuits))
-targets = sorted(list(targets))
+circuits = sorted(circuits)
+targets = sorted(targets)
 
 selected_circuits = st.sidebar.multiselect("Select Circuits", circuits, default=circuits)
 selected_targets = st.sidebar.multiselect("Select Targets", targets, default=targets)
@@ -116,7 +123,7 @@ with tab_charts:
             continue
 
         # Find common qubits
-        qubit_sets = [set(int(k) for k in data.keys()) for data in circuit_data.values()]
+        qubit_sets = [{int(k) for k in data} for data in circuit_data.values()]
         common_qubits = sorted(set.intersection(*qubit_sets))
 
         if not common_qubits:
@@ -134,8 +141,8 @@ with tab_charts:
                     x=common_qubits, y=means,
                     mode='lines+markers',
                     name=target,
-                    line=dict(color=color, width=2),
-                    marker=dict(size=8),
+                    line={'color': color, 'width': 2},
+                    marker={'size': 8},
                     hovertemplate="<b>%{x} qubits</b><br>Latency: %{y:.6f}s<extra></extra>",
                 ))
 
@@ -148,7 +155,7 @@ with tab_charts:
                         y=upper + lower[::-1],
                         fill='toself',
                         fillcolor=hex_to_rgba(color, 0.15),
-                        line=dict(color='rgba(0,0,0,0)'),
+                        line={'color': 'rgba(0,0,0,0)'},
                         showlegend=False,
                         hoverinfo='skip',
                     ))
@@ -160,7 +167,7 @@ with tab_charts:
             title=f"Scaling Performance ({selected_precision}{trials_str})",
             template="plotly_dark",
             hovermode="x unified",
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            legend={'orientation': "h", 'yanchor': "bottom", 'y': 1.02, 'xanchor': "right", 'x': 1},
         )
 
         st.plotly_chart(fig, use_container_width=True, key=f"chart_{circuit}")
@@ -195,8 +202,8 @@ with tab_speedup:
 
                 gpu_data = results[gpu_key]
                 qubit_sets = [
-                    set(int(k) for k in baseline_data.keys()),
-                    set(int(k) for k in gpu_data.keys()),
+                    {int(k) for k in baseline_data},
+                    {int(k) for k in gpu_data},
                 ]
                 common_qubits = sorted(set.intersection(*qubit_sets))
 
@@ -225,7 +232,7 @@ with tab_speedup:
                 title=f"Speedup — {circuit.upper()} ({selected_precision}{trials_str})",
                 template="plotly_dark",
                 barmode="group",
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                legend={'orientation': "h", 'yanchor': "bottom", 'y': 1.02, 'xanchor': "right", 'x': 1},
             )
 
             st.plotly_chart(fig, use_container_width=True, key=f"speedup_{circuit}")
