@@ -1,0 +1,32 @@
+[project]
+name = "cudaq-performance-benchmarking"
+version = "2.0.0"
+description = "CPU vs GPU scaling benchmarks for NVIDIA CUDA-Q quantum circuit simulators"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "benchmarks"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["data", "reports"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "B",    # bugbear
+    "UP",   # pyupgrade
+    "SIM",  # simplifications
+    "BLE",  # blind except
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["BLE"]

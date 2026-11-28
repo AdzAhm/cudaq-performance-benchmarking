@@ -1,0 +1,9 @@
+# Test and lint dependencies. CUDA-Q is deliberately absent: the unit tests use a
+# fake cudaq module, so they run anywhere (including Windows and macOS).
+matplotlib>=3.7
+pyyaml>=6.0
+streamlit>=1.50
+pandas>=2.0
+plotly>=5.18
+pytest>=8.0
+ruff==0.16.2

@@ -188,6 +188,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Generated benchmark outputs (run locally, don't commit)
-data/benchmark_results*.json
-reports/benchmark_chart*.png
+# Benchmark results (data/) and charts (reports/) are committed on purpose:
+# the README displays them. Scratch runs can go to an ignored folder instead.
+scratch/

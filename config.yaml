@@ -1,17 +1,43 @@
+# Benchmark configuration. Every key can be overridden on the command line
+# (run `python benchmarks/hybrid_scaling_test.py --help`).
 benchmarks:
+  # Qubit sweep. The GPU only pulls ahead once the state vector is large
+  # (2^n amplitudes: 26 qubits = 1 GiB in float64), so sweep well past 20.
   min_qubits: 4
-  max_qubits: 18
+  max_qubits: 26
   step: 2
-  shots: 500
-  num_trials: 3
+
+  shots: 1000
+  num_trials: 5        # timed runs per point; median, IQR, min/max are recorded
+  warmup_runs: 1       # untimed runs per point (JIT compile + allocation)
+  time_budget_s: 30    # stop scaling a target once its median exceeds this
+
+  # Largest state to attempt, in GiB. null = auto (80% of GPU memory for GPU
+  # targets, 50% of RAM for CPU targets on Linux).
+  max_state_memory_gb: null
+
   targets:
-    - qpp-cpu
-    - nvidia
-    - nvidia-mqpu
+    - qpp-cpu          # CPU state vector (OpenMP), always float64
+    - nvidia           # single-GPU cuStateVec, precision set below
+    # - nvidia-mqpu    # one virtual QPU per GPU; times a batch of circuits spread
+    #                  # over all GPUs with sample_async (amortized per circuit)
+    # - density-matrix-cpu  # needed for noise on CPU; memory grows as 4^n
+  mqpu_batch_size: 8
+
   circuits:
     - ghz
     - hea
+
+  # Depolarizing noise per gate. Supported on density-matrix-cpu and nvidia
+  # (trajectory simulation). qpp-cpu ignores noise, so it is skipped when > 0.
   noise_probability: 0.0
+
+  # float64 (fp64) or float32 (fp32). Applied to GPU targets via
+  # set_target("nvidia", option="fp64"); CPU targets are always float64.
   precision: "float64"
+
+  # true = time cudaq.get_state (gate application only, no sampling).
   evolution_only: false
+
+  # Precision/mode suffixes are appended, e.g. benchmark_results_float64.json
   output_file: "data/benchmark_results.json"

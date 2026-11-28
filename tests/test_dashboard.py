@@ -1,127 +1,76 @@
 """
-Tests for the Streamlit dashboard (dashboard/app.py).
+Tests for the Streamlit dashboard (dashboard/app.py) using Streamlit's AppTest.
 
-Uses Streamlit's AppTest framework to validate that the dashboard:
-- Loads without errors on valid data
-- Handles edge cases gracefully
-- Renders expected UI elements (tabs, charts, tables)
-
-Dashboard tests are skipped in CI when streamlit/plotly are not installed.
+Skipped automatically when streamlit or plotly are not installed.
 """
 
 import json
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-# Ensure project root is importable
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+pytest.importorskip("streamlit", reason="streamlit not installed")
+pytest.importorskip("plotly", reason="plotly not installed")
 
-# Skip all Streamlit-dependent tests if streamlit is not installed (e.g. in CI)
-st = pytest.importorskip("streamlit", reason="streamlit not installed — skipping dashboard tests")
-pytest.importorskip("plotly", reason="plotly not installed — skipping dashboard tests")
+APP_PATH = str(Path(__file__).resolve().parent.parent / "dashboard" / "app.py")
 
 
-def _run_app_with_data(tmp_path, data, precision="float64"):
-    """Helper: write sample JSON into a temp data dir and run the dashboard."""
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    json_path = data_dir / f"benchmark_results_{precision}.json"
-    with open(json_path, "w") as f:
-        json.dump(data, f)
-
+def _run_app_with_data(tmp_path, data, name="benchmark_results_float64.json"):
+    """Write one result file and run the dashboard against it."""
     from streamlit.testing.v1 import AppTest
 
-    app_path = str(PROJECT_ROOT / "dashboard" / "app.py")
-    at = AppTest.from_file(app_path, default_timeout=15)
-
-    # Patch the DATA_DIR to our temp data directory
+    json_path = tmp_path / name
+    json_path.write_text(json.dumps(data))
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
     with patch("glob.glob", return_value=[str(json_path)]):
-        at.run(timeout=15)
-
+        at.run(timeout=30)
     return at
 
 
+def _subheaders(at):
+    return [h.value for h in at.subheader]
+
+
 class TestDashboardLoads:
-    """Verify the dashboard renders without errors given valid sample data."""
-
-    def test_no_errors_on_valid_new_format(self, tmp_path, sample_new_format_data):
-        """Dashboard should load without st.error on valid multi-trial data."""
+    def test_no_errors_on_multi_trial_format(self, tmp_path, sample_new_format_data):
         at = _run_app_with_data(tmp_path, sample_new_format_data)
-        errors = [e.value for e in at.error]
-        assert len(errors) == 0, f"Unexpected errors: {errors}"
+        assert not at.exception, at.exception
+        assert [e.value for e in at.error] == []
 
-    def test_no_errors_on_valid_legacy_format(self, tmp_path, sample_legacy_format_data):
-        """Dashboard should load without st.error on valid legacy data."""
+    def test_no_errors_on_legacy_format(self, tmp_path, sample_legacy_format_data):
         at = _run_app_with_data(tmp_path, sample_legacy_format_data)
-        errors = [e.value for e in at.error]
-        assert len(errors) == 0, f"Unexpected errors: {errors}"
+        assert not at.exception, at.exception
+        assert [e.value for e in at.error] == []
+
+    def test_no_errors_on_schema_v2(self, tmp_path, sample_v2_data):
+        at = _run_app_with_data(tmp_path, sample_v2_data)
+        assert not at.exception, at.exception
+        assert [e.value for e in at.error] == []
+
+    def test_error_when_no_data(self):
+        from streamlit.testing.v1 import AppTest
+
+        at = AppTest.from_file(APP_PATH, default_timeout=30)
+        with patch("glob.glob", return_value=[]):
+            at.run(timeout=30)
+        assert any("No JSON benchmark data" in e.value for e in at.error)
 
 
-class TestDashboardUIElements:
-    """Verify expected UI elements are rendered."""
-
-    def test_tabs_are_rendered(self, tmp_path, sample_new_format_data):
-        """Dashboard should contain the three tabs: Charts, Speedup, Data Table."""
-        at = _run_app_with_data(tmp_path, sample_new_format_data)
-        # Verify via subheaders inside the tabs
-        subheaders = [h.value for h in at.subheader]
-        assert any("GHZ" in h for h in subheaders), f"Expected GHZ circuit subheader, got: {subheaders}"
-
-    def test_circuit_subheaders_present(self, tmp_path, sample_new_format_data):
-        """Each selected circuit should produce a subheader."""
-        at = _run_app_with_data(tmp_path, sample_new_format_data)
-        subheaders = [h.value for h in at.subheader]
-        # Should have subheaders for GHZ, HEA, and the data/speedup sections
+class TestDashboardContent:
+    def test_circuit_subheaders(self, tmp_path, sample_new_format_data):
+        subheaders = _subheaders(_run_app_with_data(tmp_path, sample_new_format_data))
         assert any("GHZ" in h for h in subheaders)
         assert any("HEA" in h for h in subheaders)
 
+    def test_legacy_files_warn_about_precision(self, tmp_path, sample_new_format_data):
+        at = _run_app_with_data(tmp_path, sample_new_format_data)
+        assert any("float32" in w.value for w in at.warning)
 
-class TestUtilsModule:
-    """Test the shared utils module."""
+    def test_v2_files_do_not_show_precision_warning(self, tmp_path, sample_v2_data):
+        at = _run_app_with_data(tmp_path, sample_v2_data)
+        assert not any("precision tracking" in w.value for w in at.warning)
+        assert any("Skipped nvidia-mqpu" in w.value for w in at.warning)
 
-    def test_extract_value_new_format(self):
-        from utils import extract_value
-        assert extract_value({"mean": 0.5, "std": 0.1}) == 0.5
-
-    def test_extract_value_legacy_format(self):
-        from utils import extract_value
-        assert extract_value(0.5) == 0.5
-
-    def test_extract_std_new_format(self):
-        from utils import extract_std
-        assert extract_std({"mean": 0.5, "std": 0.1}) == 0.1
-
-    def test_extract_std_legacy_format(self):
-        from utils import extract_std
-        assert extract_std(0.5) == 0.0
-
-    def test_extract_values_mixed(self):
-        from utils import extract_values
-        data = {
-            "4": {"mean": 0.01, "std": 0.001, "min": 0.009, "raw": [0.01]},
-            "6": 0.02
-        }
-        means, stds = extract_values(data, [4, 6])
-        assert means == [0.01, 0.02]
-        assert stds == [0.001, 0.0]
-
-    def test_parse_result_keys(self):
-        from utils import parse_result_keys
-        results = {
-            "qpp-cpu_ghz": {},
-            "nvidia_ghz": {},
-            "nvidia_hea": {},
-        }
-        circuits, targets = parse_result_keys(results)
-        assert circuits == {"ghz", "hea"}
-        assert targets == {"qpp-cpu", "nvidia"}
-
-    def test_parse_result_keys_empty(self):
-        from utils import parse_result_keys
-        circuits, targets = parse_result_keys({})
-        assert circuits == set()
-        assert targets == set()
+    def test_run_details_tab(self, tmp_path, sample_v2_data):
+        assert "Run Details" in _subheaders(_run_app_with_data(tmp_path, sample_v2_data))

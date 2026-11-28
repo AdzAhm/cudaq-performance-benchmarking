@@ -6,47 +6,95 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
-
-      - name: Install ruff
-        run: pip install ruff
-
-      - name: Run ruff check
-        run: ruff check benchmarks/ dashboard/ tests/
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install ruff==0.16.2
+      - run: ruff check .
 
   test:
-    name: Unit Tests
+    name: Unit tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -v --tb=short
 
-      - name: Install test dependencies
+  cudaq-smoke:
+    # Runs the real benchmark against CUDA-Q's CPU simulators (no GPU on hosted
+    # runners). Catches API mistakes the fake-cudaq unit tests cannot.
+    name: CUDA-Q smoke test (CPU targets)
+    runs-on: ubuntu-latest
+    env:
+      OUT: /tmp/smoke
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Sampling run
+        run: >
+          python benchmarks/hybrid_scaling_test.py --targets qpp-cpu
+          --min-qubits 2 --max-qubits 8 --num-trials 2 --shots 100 --output "$OUT/results.json"
+      - name: Evolution-only run
+        run: >
+          python benchmarks/hybrid_scaling_test.py --targets qpp-cpu --evolution-only
+          --min-qubits 2 --max-qubits 8 --num-trials 2 --output "$OUT/results.json"
+      - name: Noisy run (qpp-cpu must be skipped, density-matrix-cpu must run)
+        run: >
+          python benchmarks/hybrid_scaling_test.py --targets qpp-cpu density-matrix-cpu --noise 0.01
+          --min-qubits 2 --max-qubits 4 --num-trials 2 --shots 100 --output "$OUT/results.json"
+      - name: Check result files
         run: |
-          pip install pytest matplotlib pyyaml streamlit plotly pandas
-
-      - name: Run tests
-        run: pytest tests/ -v --tb=short
+          python - <<'EOF'
+          import json, os
+          out = os.environ["OUT"]
+          def load(name):
+              with open(os.path.join(out, name)) as fh:
+                  return json.load(fh)
+          for name in ("results_float64.json", "results_float64_evolution.json"):
+              data = load(name)
+              assert set(data["results"]) == {"qpp-cpu_ghz", "qpp-cpu_hea"}, (name, data["metadata"]["skipped"])
+              assert data["metadata"]["targets"]["qpp-cpu_ghz"]["precision"] == "float64"
+              assert sorted(map(int, data["results"]["qpp-cpu_ghz"])) == [2, 4, 6, 8]
+          noisy = load("results_float64_noise0.01.json")
+          assert set(noisy["results"]) == {"density-matrix-cpu_ghz", "density-matrix-cpu_hea"}, noisy["metadata"]
+          assert noisy["metadata"]["skipped"][0]["target"] == "qpp-cpu"
+          print("smoke results OK")
+          EOF
+      - name: Plot the smoke results
+        run: python benchmarks/plot_results.py --input "$OUT"/results_*.json --output-dir "$OUT/reports"
 
   docker-build:
-    name: Docker Build
+    name: Docker build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build Docker image
-        run: docker build -t cudaq-bench .
+      - run: docker build -t cudaq-bench .
