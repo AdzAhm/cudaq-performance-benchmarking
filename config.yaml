@@ -25,8 +25,10 @@ benchmarks:
   mqpu_batch_size: 8
 
   circuits:
-    - ghz
-    - hea
+    - ghz              # 1 H + (n-1) CNOT: shallow baseline
+    - hea              # hea_layers x (2n rotations + (n-1) CNOT)
+    - qft              # n H + n(n-1)/2 controlled phases: deepest workload
+  hea_layers: 4
 
   # Depolarizing noise per gate. Supported on density-matrix-cpu and nvidia
   # (trajectory simulation). qpp-cpu ignores noise, so it is skipped when > 0.

@@ -24,9 +24,11 @@ from bench_core import format_bytes  # noqa: E402
 
 from utils import (  # noqa: E402
     STATISTICS,
+    circuit_title,
     color_for,
     extract_std,
     extract_value,
+    gates_per_second,
     is_legacy,
     mode_label,
     parse_result_keys,
@@ -126,7 +128,7 @@ tab_charts, tab_speedup, tab_data, tab_run = st.tabs(
 # ─── Tab 1: Scaling charts ──────────────────────────────────────────
 with tab_charts:
     for circuit in selected_circuits:
-        st.subheader(f"Circuit Analysis: {circuit.upper()}")
+        st.subheader(f"Circuit Analysis: {circuit_title(circuit, metadata)}")
         keys = [f"{t}_{circuit}" for t in selected_targets if f"{t}_{circuit}" in results]
         if not keys:
             st.warning(f"No data for circuit {circuit} with the selected targets.")
@@ -189,7 +191,7 @@ with tab_speedup:
             fig.add_hline(y=1.0, line_dash="dash", line_color="gray", annotation_text="Break-even (1×)")
             fig.update_layout(
                 xaxis_title="Qubits", yaxis_title=f"Speedup vs {baseline} (×)", yaxis_type="log",
-                title=f"Speedup: {circuit.upper()} ({mode_label(metadata)}{trials_str})",
+                title=f"Speedup: {circuit_title(circuit, metadata)} ({mode_label(metadata)}{trials_str})",
                 template="plotly_dark", barmode="group",
                 legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
             )
@@ -204,7 +206,7 @@ with tab_data:
             key = f"{target}_{circuit}"
             for qubit_str, val in results.get(key, {}).items():
                 row = {
-                    "Circuit": circuit.upper(),
+                    "Circuit": circuit_title(circuit, metadata),
                     "Target": target_label(metadata, key),
                     "Qubits": int(qubit_str),
                     f"{stat.capitalize()} (s)": extract_value(val, stat),
@@ -217,6 +219,9 @@ with tab_data:
                     row["Trials"] = len(val.get("raw", []))
                     if "state_bytes" in val:
                         row["State size"] = format_bytes(val["state_bytes"])
+                    if "gates" in val:
+                        row["Gates"] = val["gates"]["total"]
+                        row["Gates/s"] = gates_per_second(val, stat)
                 rows.append(row)
 
     if rows:

@@ -58,3 +58,25 @@ class TestPlotGeneration:
     def test_empty_results_raise(self, tmp_path):
         with pytest.raises(ValueError, match="No results"):
             _run(tmp_path, {"metadata": {}, "results": {}})
+
+
+class TestSamplingOverhead:
+    def _payload(self, scale):
+        return {
+            "metadata": {"schema_version": 2, "shots": 1000},
+            "results": {
+                "qpp-cpu_ghz": {"4": {"median": 1.0 * scale}, "6": {"median": 4.0 * scale}},
+                "nvidia_ghz": {"4": {"median": 0.5 * scale}, "6": {"median": 0.6 * scale}},
+            },
+        }
+
+    def test_overhead_chart_when_evolution_sibling_exists(self, tmp_path):
+        sample = _write(tmp_path / "benchmark_results_float64.json", self._payload(10))
+        evolution = _write(tmp_path / "benchmark_results_float64_evolution.json", self._payload(1))
+        written = main(["--input", str(sample), str(evolution), "--output-dir", str(tmp_path / "reports")])
+        assert "sampling_overhead_ghz_float64.png" in {p.name for p in written}
+
+    def test_no_overhead_chart_without_sibling(self, tmp_path):
+        sample = _write(tmp_path / "benchmark_results_float64.json", self._payload(10))
+        written = main(["--input", str(sample), "--output-dir", str(tmp_path / "reports")])
+        assert not any(p.name.startswith("sampling_overhead") for p in written)

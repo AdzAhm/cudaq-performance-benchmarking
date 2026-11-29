@@ -59,38 +59,39 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - run: pip install -r requirements.txt
-      - name: Sampling run
+      - name: Full matrix via run_all.py (sampling fp64/fp32, evolution, noisy)
         run: >
-          python benchmarks/hybrid_scaling_test.py --targets qpp-cpu
-          --min-qubits 2 --max-qubits 8 --num-trials 2 --shots 100 --output "$OUT/results.json"
-      - name: Evolution-only run
-        run: >
-          python benchmarks/hybrid_scaling_test.py --targets qpp-cpu --evolution-only
-          --min-qubits 2 --max-qubits 8 --num-trials 2 --output "$OUT/results.json"
-      - name: Noisy run (qpp-cpu must be skipped, density-matrix-cpu must run)
+          python benchmarks/run_all.py --quick --targets qpp-cpu --noise-targets density-matrix-cpu
+          --results-dir "$OUT/data" --reports-dir "$OUT/reports"
+      - name: Noisy run with qpp-cpu (must be skipped, density-matrix-cpu must run)
         run: >
           python benchmarks/hybrid_scaling_test.py --targets qpp-cpu density-matrix-cpu --noise 0.01
-          --min-qubits 2 --max-qubits 4 --num-trials 2 --shots 100 --output "$OUT/results.json"
+          --min-qubits 2 --max-qubits 4 --num-trials 2 --shots 100 --output "$OUT/skip/results.json"
       - name: Check result files
         run: |
           python - <<'EOF'
           import json, os
           out = os.environ["OUT"]
-          def load(name):
-              with open(os.path.join(out, name)) as fh:
+          def load(*parts):
+              with open(os.path.join(out, *parts)) as fh:
                   return json.load(fh)
-          for name in ("results_float64.json", "results_float64_evolution.json"):
-              data = load(name)
-              assert set(data["results"]) == {"qpp-cpu_ghz", "qpp-cpu_hea"}, (name, data["metadata"]["skipped"])
-              assert data["metadata"]["targets"]["qpp-cpu_ghz"]["precision"] == "float64"
-              assert sorted(map(int, data["results"]["qpp-cpu_ghz"])) == [2, 4, 6, 8]
-          noisy = load("results_float64_noise0.01.json")
-          assert set(noisy["results"]) == {"density-matrix-cpu_ghz", "density-matrix-cpu_hea"}, noisy["metadata"]
-          assert noisy["metadata"]["skipped"][0]["target"] == "qpp-cpu"
-          print("smoke results OK")
+          cpu_keys = {f"qpp-cpu_{c}" for c in ("ghz", "hea", "qft")}
+          for name in ("benchmark_results_float64.json", "benchmark_results_float32.json",
+                       "benchmark_results_float64_evolution.json"):
+              data = load("data", name)
+              assert set(data["results"]) == cpu_keys, (name, data["metadata"]["skipped"])
+              assert data["metadata"]["targets"]["qpp-cpu_qft"]["precision"] == "float64"
+              assert sorted(map(int, data["results"]["qpp-cpu_qft"])) == [2, 4, 6, 8]
+              assert data["results"]["qpp-cpu_hea"]["8"]["gates"]["total"] == 4 * (16 + 7)
+          noisy = load("data", "benchmark_results_float64_noise0.005.json")
+          assert set(noisy["results"]) == {f"density-matrix-cpu_{c}" for c in ("ghz", "hea", "qft")}, noisy["metadata"]
+          skip = load("skip", "results_float64_noise0.01.json")
+          assert skip["metadata"]["skipped"][0]["target"] == "qpp-cpu"
+          assert "density-matrix-cpu_qft" in skip["results"]
+          charts = sorted(os.listdir(os.path.join(out, "reports")))
+          assert any(c.startswith("sampling_overhead_") for c in charts), charts
+          print("smoke results OK:", len(charts), "charts")
           EOF
-      - name: Plot the smoke results
-        run: python benchmarks/plot_results.py --input "$OUT"/results_*.json --output-dir "$OUT/reports"
 
   docker-build:
     name: Docker build

@@ -8,6 +8,11 @@ For each input file and circuit this writes
 ``reports/benchmark_chart_<circuit>_<suffix>.png`` (latency scaling) and
 ``reports/speedup_chart_<circuit>_<suffix>.png`` (CPU / GPU latency ratio),
 where ``<suffix>`` is the file name after ``benchmark_results_``.
+
+When a sampling file has an evolution-only sibling (``..._float64.json`` and
+``..._float64_evolution.json``) it also writes
+``reports/sampling_overhead_<circuit>_<suffix>.png``: how many times longer a
+full ``sample`` call takes than applying the gates alone.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from bench_core import format_bytes, state_memory_bytes  # noqa: E402
 
 from utils import (  # noqa: E402
     MARKER_STYLES,
+    circuit_title,
     color_for,
     is_legacy,
     mode_label,
@@ -89,8 +95,7 @@ def plot_scaling(results: dict, metadata: dict, circuit: str, keys: list[str], o
     ax.set_ylabel("Latency per circuit (s, log scale)")
     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax.grid(True, which="both", ls="--", alpha=0.4)
-    title = circuit.upper() if circuit != "default" else "Benchmark"
-    ax.set_title(f"{title} circuit scaling\n{_subtitle(metadata)}", fontsize=11)
+    ax.set_title(f"{circuit_title(circuit, metadata)} circuit scaling\n{_subtitle(metadata)}", fontsize=11)
     ax.legend(loc="upper left")
 
     # Top axis: how big the float64 state vector is at each tick.
@@ -137,8 +142,7 @@ def plot_speedup(results: dict, metadata: dict, circuit: str, keys: list[str], o
     ax.set_xticklabels([str(q) for q in all_qubits])
     ax.set_xlabel("Qubits")
     ax.set_ylabel(f"Speedup vs {target_label(metadata, by_target[baseline])} (×, log scale)")
-    title = circuit.upper() if circuit != "default" else "Benchmark"
-    ax.set_title(f"{title}: GPU speedup over CPU\n{_subtitle(metadata)}", fontsize=11)
+    ax.set_title(f"{circuit_title(circuit, metadata)}: GPU speedup over CPU\n{_subtitle(metadata)}", fontsize=11)
     ax.grid(True, axis="y", which="both", ls="--", alpha=0.4)
     ax.legend(loc="upper left")
     fig.tight_layout()
@@ -148,9 +152,67 @@ def plot_speedup(results: dict, metadata: dict, circuit: str, keys: list[str], o
     return True
 
 
+def plot_overhead(sample: dict, evolution: dict, circuit: str, out_file: Path) -> bool:
+    """Ratio of full-sampling latency to evolution-only latency, per target."""
+    s_results, e_results = sample.get("results", {}), evolution.get("results", {})
+    metadata = sample.get("metadata", {})
+    keys = sorted(k for k in s_results if parse_key(k)[1] == circuit and k in e_results)
+    series = [(k, *speedup_series(s_results[k], e_results[k])) for k in keys]
+    series = [s for s in series if s[1]]
+    if not series:
+        return False
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+    for idx, (key, qubits, ratios) in enumerate(series):
+        ax.plot(qubits, ratios, color=color_for(parse_key(key)[0], idx), marker=MARKER_STYLES[idx % len(MARKER_STYLES)],
+                linewidth=2, markersize=7, label=target_label(metadata, key))
+    ax.axhline(1.0, color="gray", ls="--", lw=1, label="no overhead")
+    ax.set_yscale("log")
+    ax.set_xlabel("Qubits")
+    ax.set_ylabel("sample() time / get_state() time (×, log scale)")
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.grid(True, which="both", ls="--", alpha=0.4)
+    shots = metadata.get("shots")
+    ax.set_title(
+        f"{circuit_title(circuit, metadata)}: cost of measurement sampling"
+        + (f" ({shots} shots)" if shots else "")
+        + "\nabove 1× = time spent sampling on top of applying the gates",
+        fontsize=11,
+    )
+    ax.legend(loc="upper left")
+    fig.tight_layout()
+    fig.savefig(out_file, dpi=200)
+    plt.close(fig)
+    print(f"[SUCCESS] Chart saved to {out_file}")
+    return True
+
+
+def _load(path: Path) -> dict:
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def plot_overheads(inputs: list[Path], output_dir: Path) -> list[Path]:
+    """Sampling-overhead charts for every sampling file that has an ``_evolution`` sibling."""
+    written = []
+    for path in inputs:
+        suffix = file_suffix(path)
+        if not path.stem.startswith(RESULTS_PREFIX) or "_" in suffix:
+            continue  # only plain sampling files like benchmark_results_float64.json
+        sibling = path.with_name(f"{RESULTS_PREFIX}{suffix}_evolution.json")
+        if not sibling.exists():
+            continue
+        sample, evolution = _load(path), _load(sibling)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for circuit in sorted(group_by_circuit(sample.get("results", {}))):
+            out_file = output_dir / f"sampling_overhead_{circuit}_{suffix}.png"
+            if plot_overhead(sample, evolution, circuit, out_file):
+                written.append(out_file)
+    return written
+
+
 def plot_file(input_path: Path, output_dir: Path) -> list[Path]:
-    with open(input_path, encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = _load(input_path)
     results = data.get("results", {})
     metadata = data.get("metadata", {})
     if not results:
@@ -198,6 +260,7 @@ def main(argv: list[str] | None = None) -> list[Path]:
     for input_path in inputs:
         print(f"[INFO] Plotting {input_path}")
         written.extend(plot_file(input_path, output_dir))
+    written.extend(plot_overheads(inputs, output_dir))
     return written
 
 

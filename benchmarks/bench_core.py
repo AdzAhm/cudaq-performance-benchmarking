@@ -25,6 +25,7 @@ and source):
 
 from __future__ import annotations
 
+import math
 import os
 import platform
 import statistics
@@ -36,7 +37,7 @@ from typing import Any
 
 SCHEMA_VERSION = 2
 
-KNOWN_CIRCUITS = ("ghz", "hea")
+KNOWN_CIRCUITS = ("ghz", "hea", "qft")
 
 # Depolarization probabilities above this are unphysical for the 1-qubit channel.
 MAX_DEPOLARIZATION = 0.75
@@ -147,6 +148,41 @@ def format_bytes(num_bytes: float) -> str:
     return f"{num_bytes:.1f} TiB"  # unreachable, keeps type checkers happy
 
 
+# ─── Circuits ────────────────────────────────────────────────────────
+
+
+def qft_angles(num_qubits: int) -> list[float]:
+    """Controlled-phase angles for the QFT: ``angles[k] = pi / 2**k``.
+
+    Computed on the host and passed to the kernel, so the kernel needs no
+    math library calls.
+    """
+    return [math.pi / 2**k for k in range(num_qubits)]
+
+
+def circuit_args(circuit: str, num_qubits: int, settings: BenchmarkSettings) -> tuple:
+    """Kernel arguments after ``qubit_count`` for each circuit."""
+    if circuit == "hea":
+        return (settings.hea_layers,)
+    if circuit == "qft":
+        return (qft_angles(num_qubits),)
+    return ()
+
+
+def gate_counts(circuit: str, num_qubits: int, hea_layers: int = 1) -> dict[str, int]:
+    """Number of single- and two-qubit gates each benchmark circuit applies."""
+    n = num_qubits
+    if circuit == "ghz":
+        single, double = 1, n - 1
+    elif circuit == "hea":
+        single, double = 2 * n * hea_layers, (n - 1) * hea_layers
+    elif circuit == "qft":
+        single, double = n, n * (n - 1) // 2
+    else:
+        raise ValueError(f"unknown circuit '{circuit}'")
+    return {"single_qubit": single, "two_qubit": double, "total": single + double}
+
+
 # ─── Statistics ──────────────────────────────────────────────────────
 
 
@@ -186,8 +222,9 @@ class BenchmarkSettings:
     time_budget_s: float = 30.0
     mqpu_batch_size: int = 8
     max_state_memory_gb: float | None = None
+    hea_layers: int = 4
     targets: list[str] = field(default_factory=lambda: ["qpp-cpu", "nvidia"])
-    circuits: list[str] = field(default_factory=lambda: ["ghz", "hea"])
+    circuits: list[str] = field(default_factory=lambda: ["ghz", "hea", "qft"])
     noise_probability: float = 0.0
     precision: str = "float64"
     evolution_only: bool = False
@@ -219,6 +256,8 @@ class BenchmarkSettings:
             errors.append("time_budget_s must be > 0")
         if self.mqpu_batch_size < 1:
             errors.append("mqpu_batch_size must be >= 1")
+        if self.hea_layers < 1:
+            errors.append("hea_layers must be >= 1")
         if not 0.0 <= self.noise_probability <= MAX_DEPOLARIZATION:
             errors.append(f"noise_probability must be within [0, {MAX_DEPOLARIZATION}]")
         if not self.targets:
@@ -247,6 +286,7 @@ _CLI_TO_FIELD = {
     "precision": "precision",
     "targets": "targets",
     "circuits": "circuits",
+    "hea_layers": "hea_layers",
     "noise": "noise_probability",
     "output": "output_file",
 }
@@ -290,14 +330,17 @@ def build_output_path(base: str, precision: str, evolution_only: bool = False, n
 def build_noise_model(cq: Any, probability: float) -> Any:
     """Depolarizing noise on every gate the benchmark circuits use, on every qubit.
 
-    Single-qubit gates (h, rx, rz) get a 1-qubit depolarizing channel; CNOTs are
-    gate ``x`` with one control and get a 2-qubit depolarizing channel.
+    Single-qubit gates (h, rx, rz) get a 1-qubit depolarizing channel. The
+    two-qubit gates are controlled ops with one control: CNOT is gate ``x`` and
+    the QFT's controlled phase is gate ``r1``. Both get a 2-qubit channel.
     """
     model = cq.NoiseModel()
     one_qubit = cq.DepolarizationChannel(probability)
     for gate in ("h", "rx", "rz"):
         model.add_all_qubit_channel(gate, one_qubit)
-    model.add_all_qubit_channel("x", cq.Depolarization2(probability), num_controls=1)
+    two_qubit = cq.Depolarization2(probability)
+    for gate in ("x", "r1"):
+        model.add_all_qubit_channel(gate, two_qubit, num_controls=1)
     return model
 
 
@@ -387,6 +430,7 @@ def make_executor(
     settings: BenchmarkSettings,
     noise_model: Any = None,
     num_qpus: int = 1,
+    circuit: str = "ghz",
 ) -> Callable[[int, int], float]:
     """Return ``run(num_qubits, shots) -> seconds per circuit``.
 
@@ -397,21 +441,22 @@ def make_executor(
     mode = _measure_mode(spec, settings)
 
     def run(num_qubits: int, shots: int) -> float:
+        args = circuit_args(circuit, num_qubits, settings)  # built before the clock starts
         start = time.perf_counter()
         if mode == "sample+noise":
-            cq.sample(kernel, num_qubits, shots_count=shots, noise_model=noise_model)
+            cq.sample(kernel, num_qubits, *args, shots_count=shots, noise_model=noise_model)
         elif mode == "batch":
             futures = [
-                cq.sample_async(kernel, num_qubits, shots_count=shots, qpu_id=i % num_qpus)
+                cq.sample_async(kernel, num_qubits, *args, shots_count=shots, qpu_id=i % num_qpus)
                 for i in range(settings.mqpu_batch_size)
             ]
             for future in futures:
                 future.get()
             return (time.perf_counter() - start) / settings.mqpu_batch_size
         elif mode == "evolution":
-            cq.get_state(kernel, num_qubits)
+            cq.get_state(kernel, num_qubits, *args)
         else:
-            cq.sample(kernel, num_qubits, shots_count=shots)
+            cq.sample(kernel, num_qubits, *args, shots_count=shots)
         return time.perf_counter() - start
 
     return run
@@ -451,6 +496,7 @@ def run_target(
     gpus: list[dict[str, Any]] | None = None,
     log: Log = _print,
     clock: Callable[[Callable[[int, int], float], int, int], float] | None = None,
+    circuit: str = "ghz",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Benchmark one (target, circuit) pair over the configured qubit range.
 
@@ -485,7 +531,7 @@ def run_target(
     if spec.mqpu:
         info["batch_size"] = settings.mqpu_batch_size
 
-    execute = make_executor(cq, kernel, spec, settings, noise_model, num_qpus)
+    execute = make_executor(cq, kernel, spec, settings, noise_model, num_qpus, circuit)
     timer = clock or (lambda fn, n, shots: fn(n, shots))
     limit = memory_limit_bytes(spec, settings, gpus, system_memory_bytes())
     precision_for_memory = info["precision"]
@@ -511,6 +557,7 @@ def run_target(
 
         stats = summarize(times)
         stats["state_bytes"] = needed
+        stats["gates"] = gate_counts(circuit, n, settings.hea_layers)
         results[str(n)] = stats
         log(f"      median {stats['median'] * 1e3:.3f} ms (min {stats['min'] * 1e3:.3f}, max {stats['max'] * 1e3:.3f})")
 
@@ -548,7 +595,9 @@ def run_suite(
             key = f"{spec.name}_{circuit}"
             log(f"Running [{spec.name}] on [{circuit}]")
             try:
-                data, info = run_target(cq, spec, kernels[circuit], settings, noise_model, gpus, log)
+                data, info = run_target(
+                    cq, spec, kernels[circuit], settings, noise_model, gpus, log, circuit=circuit
+                )
             except Exception as exc:  # noqa: BLE001 - e.g. target unavailable on this machine
                 log(f"Skipping {key}: {exc}")
                 skipped.append({"target": spec.name, "circuit": circuit, "reason": str(exc)})
@@ -579,6 +628,8 @@ def build_payload(
             "precision": settings.precision,
             "time_budget_s": settings.time_budget_s,
             "qubit_range": [settings.min_qubits, settings.max_qubits, settings.step],
+            "circuits": list(settings.circuits),
+            "hea_layers": settings.hea_layers,
             "targets": target_info,
             "skipped": skipped,
             "system": system,

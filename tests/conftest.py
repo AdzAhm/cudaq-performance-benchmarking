@@ -86,19 +86,21 @@ class FakeCudaq(types.ModuleType):
         if self.fail_at is not None and n >= self.fail_at:
             raise RuntimeError("out of memory")
 
-    def sample(self, kernel, n, shots_count=1000, noise_model=None):
+    # Recorded call shapes (extra kernel arguments always come last):
+    #   ("sample", n, shots, noise_model, args) / ("sample_async", n, shots, qpu_id, args) / ("get_state", n, args)
+    def sample(self, kernel, n, *args, shots_count=1000, noise_model=None):
         self._maybe_fail(n)
-        self.calls.append(("sample", n, shots_count, noise_model))
+        self.calls.append(("sample", n, shots_count, noise_model, args))
         return {}
 
-    def sample_async(self, kernel, n, shots_count=1000, qpu_id=0):
+    def sample_async(self, kernel, n, *args, shots_count=1000, qpu_id=0):
         self._maybe_fail(n)
-        self.calls.append(("sample_async", n, shots_count, qpu_id))
+        self.calls.append(("sample_async", n, shots_count, qpu_id, args))
         return _Future()
 
-    def get_state(self, kernel, n):
+    def get_state(self, kernel, n, *args):
         self._maybe_fail(n)
-        self.calls.append(("get_state", n))
+        self.calls.append(("get_state", n, args))
         return object()
 
 
@@ -111,13 +113,15 @@ def fake_cudaq():
 def load_cli(monkeypatch):
     """Import ``hybrid_scaling_test`` with a given fake installed as ``cudaq``."""
 
-    def _load(fake):
+    def _load(fake, module="hybrid_scaling_test"):
         monkeypatch.setitem(sys.modules, "cudaq", fake)
-        sys.modules.pop("hybrid_scaling_test", None)
-        return importlib.import_module("hybrid_scaling_test")
+        for name in ("hybrid_scaling_test", "run_all"):
+            sys.modules.pop(name, None)
+        return importlib.import_module(module)
 
     yield _load
-    sys.modules.pop("hybrid_scaling_test", None)
+    for name in ("hybrid_scaling_test", "run_all"):
+        sys.modules.pop(name, None)
 
 
 # ─── Sample result files ────────────────────────────────────────────
@@ -187,6 +191,7 @@ def _point(median, spread=0.1):
         "p75": median * (1 + spread / 2),
         "raw": [median] * 5,
         "state_bytes": 1024,
+        "gates": {"single_qubit": 1, "two_qubit": 3, "total": 4},
     }
 
 
@@ -201,6 +206,7 @@ def sample_v2_data():
             "evolution_only": False,
             "noise_probability": 0.0,
             "precision": "float64",
+            "hea_layers": 4,
             "timestamp": 1780000000.0,
             "targets": {
                 "qpp-cpu_ghz": {"precision": "float64", "mode": "sample", "num_qpus": 1,

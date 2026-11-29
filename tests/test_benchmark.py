@@ -6,6 +6,8 @@ CUDA-Q install is needed.
 """
 
 import json
+import math
+from pathlib import Path
 
 import pytest
 from bench_core import (
@@ -13,9 +15,12 @@ from bench_core import (
     BenchmarkSettings,
     build_noise_model,
     build_output_path,
+    circuit_args,
     format_bytes,
+    gate_counts,
     memory_limit_bytes,
     normalize_precision,
+    qft_angles,
     read_target_precision,
     resolve_settings,
     resolve_target,
@@ -138,7 +143,7 @@ class TestSettings:
         [
             ({"min_qubits": 10, "max_qubits": 4}, "max_qubits"),
             ({"noise_probability": 0.9}, "noise_probability"),
-            ({"circuits": ["qft"]}, "unknown circuits"),
+            ({"circuits": ["grover"]}, "unknown circuits"),
             ({"precision": "half"}, "Unknown precision"),
             ({"num_trials": 0}, "num_trials"),
             ({"targets": []}, "target"),
@@ -377,3 +382,74 @@ class TestCli:
         cli = load_cli(FakeCudaq())
         config = cli.load_config(str(Path(__file__).resolve().parent.parent / "config.yaml"))
         resolve_settings({}, config)
+
+
+# ─── Circuits ────────────────────────────────────────────────────────
+
+
+class TestCircuits:
+    def test_gate_counts(self):
+        assert gate_counts("ghz", 10) == {"single_qubit": 1, "two_qubit": 9, "total": 10}
+        assert gate_counts("hea", 10, hea_layers=4) == {"single_qubit": 80, "two_qubit": 36, "total": 116}
+        assert gate_counts("qft", 10) == {"single_qubit": 10, "two_qubit": 45, "total": 55}
+
+    def test_unknown_circuit_rejected(self):
+        with pytest.raises(ValueError):
+            gate_counts("bell", 4)
+
+    def test_qft_angles(self):
+        angles = qft_angles(4)
+        assert len(angles) == 4
+        assert angles[1] == pytest.approx(math.pi / 2)
+        assert angles[3] == pytest.approx(math.pi / 8)
+
+    def test_circuit_args(self):
+        settings = _settings(hea_layers=3)
+        assert circuit_args("ghz", 6, settings) == ()
+        assert circuit_args("hea", 6, settings) == (3,)
+        (angles,) = circuit_args("qft", 6, settings)
+        assert len(angles) == 6
+
+    def test_hea_layers_validated(self):
+        with pytest.raises(ValueError, match="hea_layers"):
+            resolve_settings({}, {"hea_layers": 0})
+        assert resolve_settings({"hea_layers": 2}, {"hea_layers": 8}).hea_layers == 2
+
+    def test_default_circuits_include_qft(self):
+        assert resolve_settings({}, {}).circuits == ["ghz", "hea", "qft"]
+
+    def test_kernel_args_reach_every_call_type(self):
+        sample_fake, evo_fake, batch_fake = FakeCudaq(), FakeCudaq(), FakeCudaq(num_qpus=2)
+        settings = _settings(min_qubits=4, max_qubits=4, warmup_runs=0, num_trials=1, hea_layers=3)
+        run_target(sample_fake, resolve_target("nvidia", "fp64"), None, settings, log=_quiet, circuit="hea")
+        run_target(evo_fake, resolve_target("nvidia", "fp64"), None, _settings(
+            min_qubits=4, max_qubits=4, warmup_runs=0, num_trials=1, evolution_only=True), log=_quiet, circuit="qft")
+        run_target(batch_fake, resolve_target("nvidia-mqpu", "fp64"), None, settings, log=_quiet, circuit="hea")
+
+        assert [c[4] for c in sample_fake.calls if c[0] == "sample"] == [(3,)]
+        (evo_call,) = [c for c in evo_fake.calls if c[0] == "get_state"]
+        assert len(evo_call[2][0]) == 4  # qft angles for 4 qubits
+        assert all(c[4] == (3,) for c in batch_fake.calls if c[0] == "sample_async")
+
+    def test_gate_counts_recorded_per_point(self, fake_cudaq):
+        results, _ = run_target(fake_cudaq, resolve_target("nvidia", "fp64"), None, _settings(), log=_quiet,
+                                circuit="qft")
+        assert results["8"]["gates"] == {"single_qubit": 8, "two_qubit": 28, "total": 36}
+
+    def test_noise_covers_qft_controlled_phase(self, fake_cudaq):
+        model = build_noise_model(fake_cudaq, 0.01)
+        assert ("r1", ("depol2", 0.01), 1) in model.channels
+
+
+class TestCliCircuits:
+    def test_all_three_circuits_end_to_end(self, tmp_path, load_cli):
+        cli = load_cli(FakeCudaq())
+        out = cli.main([
+            "--config", str(tmp_path / "missing.yaml"), "--targets", "nvidia", "--min-qubits", "2",
+            "--max-qubits", "4", "--num-trials", "1", "--hea-layers", "2", "--output", str(tmp_path / "r.json"),
+        ])
+        payload = json.loads(Path(out).read_text(encoding="utf-8"))
+        assert set(payload["results"]) == {"nvidia_ghz", "nvidia_hea", "nvidia_qft"}
+        assert payload["metadata"]["hea_layers"] == 2
+        assert payload["metadata"]["circuits"] == ["ghz", "hea", "qft"]
+        assert payload["results"]["nvidia_hea"]["4"]["gates"]["total"] == 2 * (8 + 3)

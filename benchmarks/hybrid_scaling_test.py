@@ -1,4 +1,4 @@
-# ruff: noqa: F821 - h, cx, rx, rz are CUDA-Q kernel builtins resolved by the kernel compiler
+# ruff: noqa: F821 - h, cx, rx, rz, r1 are CUDA-Q kernel builtins resolved by the kernel compiler
 """
 CPU vs GPU scaling benchmark for CUDA-Q simulators.
 
@@ -45,19 +45,32 @@ def ghz_circuit(qubit_count: int):
         cx(q[i - 1], q[i])
 
 
-# 2. Hardware-efficient ansatz (one layer): RX/RZ on every qubit, then a CNOT ladder.
-#    This is the building block of VQE/QAOA-style variational circuits.
+# 2. Hardware-efficient ansatz: `layers` repetitions of RX/RZ on every qubit followed by a
+#    CNOT ladder. This is the building block of VQE/QAOA-style variational circuits.
 @cudaq.kernel
-def hea_circuit(qubit_count: int):
+def hea_circuit(qubit_count: int, layers: int):
+    q = cudaq.qvector(qubit_count)
+    for _layer in range(layers):
+        for i in range(qubit_count):
+            rx(1.57, q[i])
+            rz(0.78, q[i])
+        for i in range(qubit_count - 1):
+            cx(q[i], q[i + 1])
+
+
+# 3. Quantum Fourier transform: H plus controlled phase rotations between every qubit pair,
+#    so the gate count grows as n^2/2. angles[k] = pi / 2^k is computed on the host.
+#    The final bit-reversal swaps are left out: they only relabel qubits.
+@cudaq.kernel
+def qft_circuit(qubit_count: int, angles: list[float]):
     q = cudaq.qvector(qubit_count)
     for i in range(qubit_count):
-        rx(1.57, q[i])
-        rz(0.78, q[i])
-    for i in range(qubit_count - 1):
-        cx(q[i], q[i + 1])
+        h(q[i])
+        for j in range(i + 1, qubit_count):
+            r1.ctrl(angles[j - i], q[j], q[i])
 
 
-KERNELS = {"ghz": ghz_circuit, "hea": hea_circuit}
+KERNELS = {"ghz": ghz_circuit, "hea": hea_circuit, "qft": qft_circuit}
 
 
 def load_config(config_path: str) -> dict[str, Any]:
@@ -83,6 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--precision", help="float32/fp32 or float64/fp64")
     parser.add_argument("--targets", nargs="+", help="CUDA-Q targets, e.g. qpp-cpu nvidia nvidia-mqpu")
     parser.add_argument("--circuits", nargs="+", choices=KNOWN_CIRCUITS, help="Circuits to benchmark")
+    parser.add_argument("--hea-layers", type=int, help="Number of layers in the HEA circuit")
     parser.add_argument("--noise", type=float, help="Depolarizing probability per gate (0 disables noise)")
     parser.add_argument(
         "--evolution-only",

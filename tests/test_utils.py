@@ -107,3 +107,20 @@ class TestKeysAndMetadata:
     def test_stable_colors(self):
         assert color_for("nvidia", 0) == color_for("nvidia", 5)
         assert color_for("custom-target", 0) != color_for("custom-target", 1)
+
+
+class TestCircuitDisplay:
+    def test_circuit_title(self):
+        from utils import circuit_title
+
+        assert circuit_title("hea", {"hea_layers": 4}) == "HEA (4 layers)"
+        assert circuit_title("hea", {}) == "HEA (1 layer)"  # legacy files ran one layer
+        assert circuit_title("qft", {}) == "QFT"
+        assert circuit_title("default", {}) == "Benchmark"
+
+    def test_gates_per_second(self):
+        from utils import gates_per_second
+
+        assert gates_per_second({"median": 0.5, "gates": {"total": 100}}) == 200.0
+        assert gates_per_second({"median": 0.5}) is None
+        assert gates_per_second(0.5) is None

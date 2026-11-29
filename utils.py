@@ -173,6 +173,24 @@ def target_label(metadata: dict, key: str) -> str:
     return f"{target} ({', '.join(extras)})" if extras else target
 
 
+def circuit_title(circuit: str, metadata: dict) -> str:
+    """Display name such as ``HEA (4 layers)``; legacy files ran one HEA layer."""
+    if circuit == "default":
+        return "Benchmark"
+    if circuit == "hea":
+        layers = metadata.get("hea_layers", 1)
+        return f"HEA ({layers} layer{'s' if layers != 1 else ''})"
+    return circuit.upper()
+
+
+def gates_per_second(val: Any, stat: str = "median") -> float | None:
+    """Gate throughput for one point (schema v2+ files record gate counts)."""
+    if not isinstance(val, dict) or "gates" not in val:
+        return None
+    seconds = extract_value(val, stat)
+    return val["gates"]["total"] / seconds if seconds > 0 else None
+
+
 def mode_label(metadata: dict) -> str:
     if metadata.get("noise_probability", 0.0) > 0.0:
         return f"sampling + depolarizing noise p={metadata['noise_probability']}"
