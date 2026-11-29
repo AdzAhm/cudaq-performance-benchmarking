@@ -99,6 +99,9 @@ class TargetSpec:
     supports_noise: bool = True
     density_matrix: bool = False
     fixed_precision: str | None = None
+    # False for tensor-network methods, whose memory is not 2^n amplitudes:
+    # they are bounded by the time budget instead of the state-size guard.
+    memory_guard: bool = True
 
     @property
     def option_string(self) -> str | None:
@@ -120,8 +123,10 @@ def resolve_target(name: str, precision: str) -> TargetSpec:
     if key in ("nvidia-mqpu", "nvidia:mqpu"):
         # Batch mode uses sample_async, which this suite does not combine with noise.
         return TargetSpec("nvidia-mqpu", "nvidia", options=("mqpu", fp), is_gpu=True, mqpu=True, supports_noise=False)
+    if key in ("tensornet", "tensornet-mps"):
+        return TargetSpec(key, key, is_gpu=True, memory_guard=False)
     # Any other CUDA-Q target is passed through untouched.
-    return TargetSpec(key, key, is_gpu=key.startswith(("nvidia", "tensornet")))
+    return TargetSpec(key, key, is_gpu=key.startswith("nvidia"))
 
 
 def set_target(cq: Any, spec: TargetSpec) -> None:
@@ -160,13 +165,31 @@ def qft_angles(num_qubits: int) -> list[float]:
     return [math.pi / 2**k for k in range(num_qubits)]
 
 
-def circuit_args(circuit: str, num_qubits: int, settings: BenchmarkSettings) -> tuple:
+def qft_prep_angles(num_qubits: int) -> list[float]:
+    """RY angles that put the QFT input in a generic product state.
+
+    On |0...0> every controlled phase of the QFT has its control in |0>, so the
+    whole circuit collapses to Hadamards and produces no entanglement. That does
+    not change state-vector cost, but it makes tensor-network methods look far
+    better than they are. Golden-ratio spacing gives distinct angles spread evenly
+    over [0.2, pi - 0.2], keeping every qubit well away from |0> and |1>.
+    """
+    golden = (math.sqrt(5) - 1) / 2
+    return [0.2 + ((0.37 + golden * k) % 1.0) * (math.pi - 0.4) for k in range(num_qubits)]
+
+
+def kernel_args(circuit: str, num_qubits: int, hea_layers: int = 1) -> tuple:
     """Kernel arguments after ``qubit_count`` for each circuit."""
     if circuit == "hea":
-        return (settings.hea_layers,)
+        return (hea_layers,)
     if circuit == "qft":
-        return (qft_angles(num_qubits),)
+        return (qft_angles(num_qubits), qft_prep_angles(num_qubits))
     return ()
+
+
+def circuit_args(circuit: str, num_qubits: int, settings: BenchmarkSettings) -> tuple:
+    """Kernel arguments for a benchmark run, using the run's HEA depth."""
+    return kernel_args(circuit, num_qubits, settings.hea_layers)
 
 
 def gate_counts(circuit: str, num_qubits: int, hea_layers: int = 1) -> dict[str, int]:
@@ -177,7 +200,7 @@ def gate_counts(circuit: str, num_qubits: int, hea_layers: int = 1) -> dict[str,
     elif circuit == "hea":
         single, double = 2 * n * hea_layers, (n - 1) * hea_layers
     elif circuit == "qft":
-        single, double = n, n * (n - 1) // 2
+        single, double = 2 * n, n * (n - 1) // 2  # RY + H per qubit, controlled phase per pair
     else:
         raise ValueError(f"unknown circuit '{circuit}'")
     return {"single_qubit": single, "two_qubit": double, "total": single + double}
@@ -229,10 +252,14 @@ class BenchmarkSettings:
     precision: str = "float64"
     evolution_only: bool = False
     output_file: str = "data/benchmark_results.json"
+    # Explicit qubit counts; overrides min/max/step when set (e.g. 4 8 16 32 64 128).
+    qubits: list[int] | None = None
 
     @property
-    def qubit_range(self) -> range:
-        return range(self.min_qubits, self.max_qubits + 1, self.step)
+    def qubit_range(self) -> list[int]:
+        if self.qubits:
+            return sorted(set(self.qubits))
+        return list(range(self.min_qubits, self.max_qubits + 1, self.step))
 
     @property
     def noisy(self) -> bool:
@@ -246,6 +273,8 @@ class BenchmarkSettings:
             errors.append("max_qubits must be >= min_qubits")
         if self.step < 1:
             errors.append("step must be >= 1")
+        if self.qubits is not None and any(int(q) < 1 for q in self.qubits):
+            errors.append("qubits must all be >= 1")
         if self.shots < 1:
             errors.append("shots must be >= 1")
         if self.num_trials < 1:
@@ -289,6 +318,7 @@ _CLI_TO_FIELD = {
     "hea_layers": "hea_layers",
     "noise": "noise_probability",
     "output": "output_file",
+    "qubits": "qubits",
 }
 
 
@@ -330,13 +360,13 @@ def build_output_path(base: str, precision: str, evolution_only: bool = False, n
 def build_noise_model(cq: Any, probability: float) -> Any:
     """Depolarizing noise on every gate the benchmark circuits use, on every qubit.
 
-    Single-qubit gates (h, rx, rz) get a 1-qubit depolarizing channel. The
+    Single-qubit gates (h, rx, ry, rz) get a 1-qubit depolarizing channel. The
     two-qubit gates are controlled ops with one control: CNOT is gate ``x`` and
     the QFT's controlled phase is gate ``r1``. Both get a 2-qubit channel.
     """
     model = cq.NoiseModel()
     one_qubit = cq.DepolarizationChannel(probability)
-    for gate in ("h", "rx", "rz"):
+    for gate in ("h", "rx", "ry", "rz"):
         model.add_all_qubit_channel(gate, one_qubit)
     two_qubit = cq.Depolarization2(probability)
     for gate in ("x", "r1"):
@@ -477,6 +507,8 @@ def memory_limit_bytes(
     host_memory: int | None = None,
 ) -> int | None:
     """Largest state we allow for this target (None = no limit)."""
+    if not spec.memory_guard:
+        return None
     if settings.max_state_memory_gb is not None:
         return int(settings.max_state_memory_gb * 1024**3)
     if spec.is_gpu:
@@ -537,14 +569,16 @@ def run_target(
     precision_for_memory = info["precision"]
     results: dict[str, dict[str, Any]] = {}
 
-    for n in settings.qubit_range:
+    qubit_list = settings.qubit_range
+    for index, n in enumerate(qubit_list):
         needed = state_memory_bytes(n, precision_for_memory, spec.density_matrix)
         if limit is not None and needed > limit:
             info["stopped_early"] = f"{n} qubits needs {format_bytes(needed)} > limit {format_bytes(limit)}"
             log(f"  stop: {info['stopped_early']}")
             break
 
-        log(f"  {n:>2} qubits ({format_bytes(needed)} state): {settings.num_trials} trials...")
+        size_note = f" ({format_bytes(needed)} state)" if spec.memory_guard else ""
+        log(f"  {n:>2} qubits{size_note}: {settings.num_trials} trials...")
         try:
             # Warm-up at this exact size so JIT compilation and allocation are not timed.
             for _ in range(settings.warmup_runs):
@@ -556,12 +590,13 @@ def run_target(
             break
 
         stats = summarize(times)
-        stats["state_bytes"] = needed
+        if spec.memory_guard:
+            stats["state_bytes"] = needed
         stats["gates"] = gate_counts(circuit, n, settings.hea_layers)
         results[str(n)] = stats
         log(f"      median {stats['median'] * 1e3:.3f} ms (min {stats['min'] * 1e3:.3f}, max {stats['max'] * 1e3:.3f})")
 
-        if stats["median"] > settings.time_budget_s and n + settings.step <= settings.max_qubits:
+        if stats["median"] > settings.time_budget_s and index + 1 < len(qubit_list):
             info["stopped_early"] = (
                 f"time budget: median {stats['median']:.1f}s at {n} qubits > {settings.time_budget_s:g}s"
             )
@@ -627,7 +662,7 @@ def build_payload(
             "noise_probability": settings.noise_probability,
             "precision": settings.precision,
             "time_budget_s": settings.time_budget_s,
-            "qubit_range": [settings.min_qubits, settings.max_qubits, settings.step],
+            "qubit_range": settings.qubit_range,
             "circuits": list(settings.circuits),
             "hea_layers": settings.hea_layers,
             "targets": target_info,

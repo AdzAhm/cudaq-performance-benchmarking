@@ -7,6 +7,8 @@
 ![CI](https://github.com/AdzAhm/cudaq-performance-benchmarking/actions/workflows/ci.yml/badge.svg)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/AdzAhm/cudaq-performance-benchmarking/blob/main/notebooks/run_on_colab.ipynb)
 
+**[Research report →](docs/REPORT.md)**: float32 accuracy vs speed, roofline and gate fusion, tensor networks vs state vectors, and an investigation of CUDA-Q's CPU simulator.
+
 This suite measures how circuit-simulation latency scales with qubit count on a CPU simulator and on NVIDIA GPU simulators, using the **NVIDIA CUDA-Q** framework.
 
 > This is *quantum emulation*: the circuits run as simulations on classical hardware (x86 CPU or NVIDIA GPU), not on a physical QPU.
@@ -23,9 +25,9 @@ An *n*-qubit state vector holds 2ⁿ complex amplitudes, so memory and work grow
 |---|---|---|---|
 | **GHZ** | 1 × H, (n−1) × CNOT | 26 gates | Shallow, maximally entangled baseline: mostly measures fixed overhead |
 | **HEA** (hardware-efficient ansatz, *L* layers, default 4) | L × (2n rotations + (n−1) CNOT) | 308 gates | The building block of VQE/QAOA variational circuits |
-| **QFT** (quantum Fourier transform) | n × H, n(n−1)/2 × controlled phase | 351 gates | Deepest workload; gate count grows as n², with all-to-all two-qubit gates |
+| **QFT** (quantum Fourier transform) | n × RY, n × H, n(n−1)/2 × controlled phase | 377 gates | Deepest workload; gate count grows as n², with all-to-all two-qubit gates |
 
-The QFT leaves out the final bit-reversal swaps, which only relabel qubits. Its rotation angles (π/2ᵏ) are computed on the host and passed to the kernel. Every result point records its gate counts, so the dashboard can show **gates per second** as well as latency.
+The QFT starts with a layer of RY rotations. On |0…0⟩ every controlled phase has its control in |0⟩, so the circuit would collapse to plain Hadamards and create no entanglement. That wouldn't change state-vector timings, but it would make tensor-network methods look far better than they are. The final bit-reversal swaps are left out, since they only relabel qubits. All angles are computed on the host and passed to the kernel. Every result point records its gate counts, so the dashboard can show **gates per second** as well as latency.
 
 ### Targets
 
@@ -90,8 +92,35 @@ These runs predate the QFT circuit and the multi-layer HEA, so they only cover G
 
 - **Fixed overhead dominates small circuits.** At 4–6 qubits both backends take about 1 ms per `sample` call, and the CPU is sometimes slightly faster. Kernel launch and per-call costs swamp the actual math.
 - **The GPU is barely working at these sizes.** From 4 to 18 qubits its latency only grows about 3×, while the state grows 16,384×. A 4 MiB state cannot load a GPU. Its scaling curve only starts somewhere past 20 qubits, which the current default sweep (up to 26, with deeper circuits) covers.
-- **CPU latency grows faster than the state.** From 10 qubits on, `qpp-cpu` slows by 4–6× for every 2 qubits added. At 18 qubits a one-layer HEA takes about 6 s. That is far more than applying ~50 gates to 2¹⁸ amplitudes should cost, which suggests the 500-shot **sampling** step dominates on the CPU. `run_all.py` now records an evolution-only run next to the sampling run and draws the sampling-overhead chart, which will confirm or rule this out.
+- **CPU latency grows faster than the state.** From 10 qubits on, `qpp-cpu` slows by 4–6× for every 2 qubits added. At 18 qubits a one-layer HEA takes about 6 s, far more than applying ~50 gates to 2¹⁸ amplitudes should cost. The source code points at gate application, not sampling. Sampling computes the probabilities once and then draws each shot with a binary search. But every gate goes through Quantum++'s generic `apply` ([QppCircuitSimulator.cpp:260](https://github.com/NVIDIA/cuda-quantum/blob/0.15.0/runtime/nvqir/qpp/QppCircuitSimulator.cpp#L260)), which copies the whole state and rebuilds multi-dimensional indices for every amplitude. The [research experiments](#research-experiments) measure both.
 - **`nvidia-mqpu` matched `nvidia`** in the old data because a plain `cudaq.sample` call always runs on QPU 0. The current version measures multi-GPU batch throughput instead.
+
+---
+
+## Research experiments
+
+Four experiments that go past "the GPU is faster". Each one saves data and charts, and `experiments/make_report.py` turns all of them into **[docs/REPORT.md](docs/REPORT.md)**, a write-up whose every number is computed from the result files.
+
+| Experiment | Question it answers | How |
+|---|---|---|
+| **Precision** (`experiments/precision_accuracy.py`) | How much accuracy does float32 cost as circuits get deeper, and what speed does it buy? | Evolves each circuit in float32 and float64 and compares the states (L2 error, infidelity) while sweeping depth up to thousands of gates. Fits error ∝ gatesᵅ: α ≈ 0.5 means random-walk rounding. |
+| **Roofline** (`experiments/roofline.py`) | How close does simulation get to the hardware's memory bandwidth? What does gate fusion buy? Can runtime be predicted? | Time per gate = slope of time vs gate count. Effective bandwidth = 2 × state ÷ time per gate, compared with the measured copy bandwidth. Sweeps `CUDAQ_FUSION_MAX_QUBITS`. A two-parameter model fitted on HEA predicts GHZ/QFT times it never saw. |
+| **Method crossover** (`experiments/method_crossover.py`) | When do tensor networks beat the state vector, and why? | Runs `nvidia`, `tensornet` and `tensornet-mps` up to 128 qubits, and measures each output's half-chain entanglement entropy to explain who wins. |
+| **Sampling** (`experiments/sampling_scaling.py`) | Where does a `sample()` call spend its time? | Times shots from 1 to 100,000 against evolution alone. If the per-shot cost doubles with each qubit, sampling re-scans the state. |
+
+Run them on a Colab GPU with [`notebooks/run_experiments_on_colab.ipynb`](https://colab.research.google.com/github/AdzAhm/cudaq-performance-benchmarking/blob/main/notebooks/run_experiments_on_colab.ipynb), or locally:
+
+```bash
+python experiments/run_experiments.py --quick   # a few minutes
+python experiments/run_experiments.py           # about an hour on a T4, then docs/REPORT.md
+```
+
+**CPU simulator investigation.** The roofline and sampling experiments also run on `qpp-cpu`; a GitHub Actions workflow (`experiments.yml`) does this on every change to `experiments/`. They test a source-level finding about CUDA-Q's CPU backend:
+- every gate is applied by `qpp::applyCTRL`, which copies the full state vector (`result = rstate`);
+- it then computes each amplitude through generic qudit multi-index conversions;
+- in the no-control path it computes each amplitude's coefficient twice.
+
+[docs/upstream_issue_draft.md](docs/upstream_issue_draft.md) is a ready-to-file report for NVIDIA/cuda-quantum, built from those measurements.
 
 ---
 
@@ -231,7 +260,10 @@ cudaq-performance-benchmarking/
 │   ├── run_all.py               # One command: every mode, then every chart
 │   └── plot_results.py          # Scaling, speedup and sampling-overhead charts
 ├── dashboard/app.py             # Streamlit dashboard
-├── notebooks/run_on_colab.ipynb # Run everything on a Colab GPU and download the results
+├── experiments/                 # Research experiments, report generator and runner
+├── docs/REPORT.md               # Auto-generated research write-up
+├── notebooks/run_on_colab.ipynb # Run the benchmark on a Colab GPU and download the results
+├── notebooks/run_experiments_on_colab.ipynb  # Run the research experiments on a Colab GPU
 ├── utils.py                     # Result-reading helpers shared by charts and dashboard
 ├── data/                        # Result JSON files
 ├── reports/                     # Generated charts

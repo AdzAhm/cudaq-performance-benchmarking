@@ -1,18 +1,26 @@
-"""Keep the Colab notebook in step with the code it drives."""
+"""Keep the Colab notebooks in step with the code they drive."""
 
 import ast
 import json
 import re
 import shlex
+import sys
 from pathlib import Path
+
+import pytest
 
 from tests.conftest import FakeCudaq
 
-NOTEBOOK = Path(__file__).resolve().parent.parent / "notebooks" / "run_on_colab.ipynb"
+NOTEBOOKS = Path(__file__).resolve().parent.parent / "notebooks"
+CASES = [
+    # (notebook, script it calls, how many calls)
+    ("run_on_colab.ipynb", "benchmarks/run_all.py", 2),
+    ("run_experiments_on_colab.ipynb", "experiments/run_experiments.py", 1),
+]
 
 
-def _load():
-    return json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+def _load(name):
+    return json.loads((NOTEBOOKS / name).read_text(encoding="utf-8"))
 
 
 def _code_lines(nb):
@@ -31,28 +39,47 @@ def _settings(nb):
     return values
 
 
-def test_notebook_requests_a_gpu():
-    nb = _load()
+def _parser_for(script, load_cli, monkeypatch):
+    if script == "benchmarks/run_all.py":
+        return load_cli(FakeCudaq(), module="run_all").build_parser()
+    monkeypatch.setitem(sys.modules, "cudaq", FakeCudaq())
+    from experiments import run_experiments
+
+    return run_experiments.build_parser()
+
+
+@pytest.mark.parametrize(("name", "_script", "_calls"), CASES)
+def test_notebook_requests_a_gpu(name, _script, _calls):
+    nb = _load(name)
     assert nb["nbformat"] == 4
     assert nb["metadata"]["accelerator"] == "GPU"
+    assert _settings(nb)["BRANCH"] == "main"
 
 
-def test_run_all_commands_use_real_flags(load_cli):
-    """Every `run_all.py` call in the notebook must parse with the real argument parser."""
-    nb = _load()
-    settings = _settings(nb)
-    parser = load_cli(FakeCudaq(), module="run_all").build_parser()
+@pytest.mark.parametrize(("name", "script", "calls"), CASES)
+def test_script_calls_use_real_flags(name, script, calls, load_cli, monkeypatch):
+    """Every call in the notebook must parse with the script's real argument parser."""
+    nb = _load(name)
+    values = {k: str(v) for k, v in _settings(nb).items()}
+    values["quick_flag"] = "--quick"
+    parser = _parser_for(script, load_cli, monkeypatch)
 
-    commands = [line for line in _code_lines(nb) if "benchmarks/run_all.py" in line]
-    assert len(commands) == 2  # quick check + full run
+    commands = [line for line in _code_lines(nb) if script in line]
+    assert len(commands) == calls
     for line in commands:
-        args = line.split("benchmarks/run_all.py", 1)[1]
-        args = re.sub(r"\{(\w+)\}", lambda m: str(settings[m.group(1)]), args)
-        parser.parse_args(shlex.split(args))  # exits (fails the test) on an unknown flag
+        args = line.split(script, 1)[1]
+        args = re.sub(r"\{(\w+)\}", lambda m: values[m.group(1)], args)
+        parser.parse_args(shlex.split(args))  # exits (fails the test) on an unknown flag or value
 
 
-def test_settings_are_sensible():
-    settings = _settings(_load())
-    assert settings["BRANCH"] in ("main", "fix/benchmark-correctness-overhaul")
+def test_benchmark_notebook_settings_are_sensible():
+    settings = _settings(_load("run_on_colab.ipynb"))
     assert 20 <= settings["MAX_QUBITS"] <= 32
     assert settings["TIME_BUDGET_S"] > 0
+
+
+def test_experiments_notebook_runs_known_experiments():
+    from experiments.run_experiments import EXPERIMENTS
+
+    only = _settings(_load("run_experiments_on_colab.ipynb"))["ONLY"].split()
+    assert set(only) <= set(EXPERIMENTS)

@@ -1,4 +1,4 @@
-# ruff: noqa: F821 - h, cx, rx, rz, r1 are CUDA-Q kernel builtins resolved by the kernel compiler
+# ruff: noqa: F821 - h, cx, rx, ry, rz, r1 are CUDA-Q kernel builtins resolved by the kernel compiler
 """
 CPU vs GPU scaling benchmark for CUDA-Q simulators.
 
@@ -60,10 +60,14 @@ def hea_circuit(qubit_count: int, layers: int):
 
 # 3. Quantum Fourier transform: H plus controlled phase rotations between every qubit pair,
 #    so the gate count grows as n^2/2. angles[k] = pi / 2^k is computed on the host.
+#    The input is first rotated by RY(prep[i]): on |0...0> every control is |0>, the
+#    phases do nothing and the circuit would produce no entanglement at all.
 #    The final bit-reversal swaps are left out: they only relabel qubits.
 @cudaq.kernel
-def qft_circuit(qubit_count: int, angles: list[float]):
+def qft_circuit(qubit_count: int, angles: list[float], prep: list[float]):
     q = cudaq.qvector(qubit_count)
+    for i in range(qubit_count):
+        ry(prep[i], q[i])
     for i in range(qubit_count):
         h(q[i])
         for j in range(i + 1, qubit_count):
@@ -97,6 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--targets", nargs="+", help="CUDA-Q targets, e.g. qpp-cpu nvidia nvidia-mqpu")
     parser.add_argument("--circuits", nargs="+", choices=KNOWN_CIRCUITS, help="Circuits to benchmark")
     parser.add_argument("--hea-layers", type=int, help="Number of layers in the HEA circuit")
+    parser.add_argument("--qubits", type=int, nargs="+", help="Explicit qubit counts (overrides min/max/step)")
     parser.add_argument("--noise", type=float, help="Depolarizing probability per gate (0 disables noise)")
     parser.add_argument(
         "--evolution-only",

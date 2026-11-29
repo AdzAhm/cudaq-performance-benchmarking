@@ -1,6 +1,7 @@
 # Runtime dependencies (benchmark + plots + dashboard).
 # The CUDA-Q range matches the versions whose APIs this suite was checked against.
 cudaq>=0.12,<0.16
+numpy>=1.24
 matplotlib>=3.7
 pyyaml>=6.0
 streamlit>=1.50
