@@ -9,8 +9,10 @@ behaviour that caused real bugs (the ``nvidia`` target defaulting to fp32 unless
 import importlib
 import sys
 import types
+import zlib
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 # ─── Fake CUDA-Q ────────────────────────────────────────────────────
@@ -35,6 +37,14 @@ class _Target:
 class _Future:
     def get(self):
         return {}
+
+
+class FakeState:
+    def __init__(self, vec):
+        self._vec = vec
+
+    def to_numpy(self):
+        return self._vec
 
 
 class FakeNoiseModel:
@@ -99,9 +109,16 @@ class FakeCudaq(types.ModuleType):
         return _Future()
 
     def get_state(self, kernel, n, *args):
+        """A deterministic random state per (size, arguments): the same circuit gives the same state
+        in both precisions, and float32 states carry genuine float32 rounding."""
         self._maybe_fail(n)
         self.calls.append(("get_state", n, args))
-        return object()
+        rng = np.random.default_rng(zlib.crc32(repr((n, args)).encode()))
+        vec = rng.normal(size=2**n) + 1j * rng.normal(size=2**n)
+        vec /= np.linalg.norm(vec)
+        if self.precision_name == "fp32":
+            vec = vec.astype(np.complex64)
+        return FakeState(vec)
 
 
 @pytest.fixture

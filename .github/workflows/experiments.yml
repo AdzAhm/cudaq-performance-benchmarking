@@ -1,0 +1,53 @@
+name: CPU experiments
+
+# Full-size CPU runs of the roofline and sampling studies on real CUDA-Q (qpp-cpu).
+# They produce the evidence for the CPU-simulator investigation: how close
+# qpp-cpu gate application gets to memory bandwidth, and what sampling costs.
+# GPU experiments need a GPU: run notebooks/run_experiments_on_colab.ipynb.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "experiments/**"
+      - ".github/workflows/experiments.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experiments-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu-experiments:
+    name: Roofline + sampling on qpp-cpu
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Machine
+        run: lscpu | grep -E "Model name|^CPU\(s\)|Thread" ; free -g
+      - name: Run experiments
+        run: python experiments/run_experiments.py --profile cpu --only roofline sampling
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f docs/REPORT.md ]; then
+            sed -n '/## Key findings/,/^## 1\./p' docs/REPORT.md | head -n -1 >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpu-experiments
+          path: |
+            data/experiments/
+            reports/experiments/
+            docs/REPORT.md

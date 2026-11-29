@@ -22,14 +22,18 @@ TARGET_COLORS = {
     "nvidia": "#2A9D8F",
     "nvidia-mqpu": "#E9C46A",
     "density-matrix-cpu": "#6A0572",
+    "tensornet": "#E76F51",
+    "tensornet-mps": "#7B2CBF",
 }
+# Unknown targets cycle through colors that no named target uses.
+_SPARE_COLORS = [c for c in COLORS if c not in TARGET_COLORS.values()]
 
 STATISTICS = ("median", "mean", "min")
 
 
 def color_for(target: str, index: int = 0) -> str:
-    """Stable color for a target; unknown targets cycle through ``COLORS``."""
-    return TARGET_COLORS.get(target, COLORS[index % len(COLORS)])
+    """Stable color for a target; unknown targets cycle through colors no named target uses."""
+    return TARGET_COLORS.get(target, _SPARE_COLORS[index % len(_SPARE_COLORS)])
 
 
 # ─── Single values ──────────────────────────────────────────────────

@@ -67,6 +67,10 @@ jobs:
         run: >
           python benchmarks/hybrid_scaling_test.py --targets qpp-cpu density-matrix-cpu --noise 0.01
           --min-qubits 2 --max-qubits 4 --num-trials 2 --shots 100 --output "$OUT/skip/results.json"
+      - name: Research experiments, CPU profile (pipeline check incl. roofline worker processes)
+        run: >
+          python experiments/run_experiments.py --profile cpu --quick
+          --data-dir "$OUT/exp" --fig-dir "$OUT/exp-figs" --report "$OUT/REPORT.md"
       - name: Check result files
         run: |
           python - <<'EOF'
@@ -90,6 +94,20 @@ jobs:
           assert "density-matrix-cpu_qft" in skip["results"]
           charts = sorted(os.listdir(os.path.join(out, "reports")))
           assert any(c.startswith("sampling_overhead_") for c in charts), charts
+          exp = {f for f in os.listdir(os.path.join(out, "exp"))}
+          assert exp == {"precision_accuracy.json", "roofline_cpu.json", "method_crossover.json",
+                         "sampling_scaling.json"}, exp
+          roof = load("exp", "roofline_cpu.json")
+          assert "error" not in roof["levels"]["auto"], roof["levels"]["auto"]
+          assert roof["levels"]["auto"]["hea"], roof
+          prec = load("exp", "precision_accuracy.json")
+          assert all(r["l2_error"] == 0.0 for r in prec["records"]), "same-precision states must match exactly"
+          cross = load("exp", "method_crossover.json")
+          ent = cross["entanglement"]
+          # Physics checks on real CUDA-Q states: a GHZ state carries exactly 1 bit across any cut,
+          # and the QFT (with its RY input layer) must create entanglement, unlike a QFT on |0...0>.
+          assert abs(ent["ghz"]["4"] - 1.0) < 1e-6, ent
+          assert ent["qft"]["6"] > 0.1, ent
           print("smoke results OK:", len(charts), "charts")
           EOF
 

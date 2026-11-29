@@ -223,7 +223,7 @@ class TestNoiseModel:
     def test_single_qubit_gates_get_one_qubit_channel(self, fake_cudaq):
         model = build_noise_model(fake_cudaq, 0.01)
         one_qubit = {op: ch for op, ch, controls in model.channels if controls == 0}
-        assert set(one_qubit) == {"h", "rx", "rz"}
+        assert set(one_qubit) == {"h", "rx", "ry", "rz"}
         assert all(ch == ("depol1", 0.01) for ch in one_qubit.values())
 
     def test_cnot_gets_two_qubit_channel_on_controlled_x(self, fake_cudaq):
@@ -391,7 +391,7 @@ class TestCircuits:
     def test_gate_counts(self):
         assert gate_counts("ghz", 10) == {"single_qubit": 1, "two_qubit": 9, "total": 10}
         assert gate_counts("hea", 10, hea_layers=4) == {"single_qubit": 80, "two_qubit": 36, "total": 116}
-        assert gate_counts("qft", 10) == {"single_qubit": 10, "two_qubit": 45, "total": 55}
+        assert gate_counts("qft", 10) == {"single_qubit": 20, "two_qubit": 45, "total": 65}
 
     def test_unknown_circuit_rejected(self):
         with pytest.raises(ValueError):
@@ -407,8 +407,8 @@ class TestCircuits:
         settings = _settings(hea_layers=3)
         assert circuit_args("ghz", 6, settings) == ()
         assert circuit_args("hea", 6, settings) == (3,)
-        (angles,) = circuit_args("qft", 6, settings)
-        assert len(angles) == 6
+        angles, prep = circuit_args("qft", 6, settings)
+        assert len(angles) == len(prep) == 6
 
     def test_hea_layers_validated(self):
         with pytest.raises(ValueError, match="hea_layers"):
@@ -434,7 +434,7 @@ class TestCircuits:
     def test_gate_counts_recorded_per_point(self, fake_cudaq):
         results, _ = run_target(fake_cudaq, resolve_target("nvidia", "fp64"), None, _settings(), log=_quiet,
                                 circuit="qft")
-        assert results["8"]["gates"] == {"single_qubit": 8, "two_qubit": 28, "total": 36}
+        assert results["8"]["gates"] == {"single_qubit": 16, "two_qubit": 28, "total": 44}
 
     def test_noise_covers_qft_controlled_phase(self, fake_cudaq):
         model = build_noise_model(fake_cudaq, 0.01)
@@ -453,3 +453,37 @@ class TestCliCircuits:
         assert payload["metadata"]["hea_layers"] == 2
         assert payload["metadata"]["circuits"] == ["ghz", "hea", "qft"]
         assert payload["results"]["nvidia_hea"]["4"]["gates"]["total"] == 2 * (8 + 3)
+
+
+class TestQftInputAndTargets:
+    def test_qft_input_is_not_a_basis_state(self):
+        """On |0...0> the QFT's controlled phases are no-ops; the prep angles must avoid 0 and pi."""
+        from bench_core import qft_prep_angles
+
+        prep = qft_prep_angles(40)
+        assert all(0.05 < a < math.pi - 0.05 for a in prep)
+        assert len({round(a, 6) for a in prep}) == 40  # all different
+
+    def test_tensor_network_targets_skip_the_memory_guard(self, fake_cudaq):
+        spec = resolve_target("tensornet-mps", "fp64")
+        assert spec.is_gpu and not spec.memory_guard
+        assert memory_limit_bytes(spec, _settings(max_state_memory_gb=1), [{"memory_bytes": 1}]) is None
+        settings = _settings(qubits=[4, 64, 128], warmup_runs=0, num_trials=1)
+        results, info = run_target(fake_cudaq, spec, None, settings, log=_quiet)
+        assert sorted(results, key=int) == ["4", "64", "128"]
+        assert "state_bytes" not in results["128"]
+        assert info["stopped_early"] is None
+
+    def test_explicit_qubit_list(self):
+        settings = resolve_settings({"qubits": [16, 4, 8, 8]}, {})
+        assert settings.qubit_range == [4, 8, 16]
+        with pytest.raises(ValueError, match="qubits"):
+            resolve_settings({"qubits": [0, 4]}, {})
+
+    def test_time_budget_works_with_explicit_qubit_lists(self, fake_cudaq):
+        """Regression: the budget check used max_qubits, so lists beyond it never stopped."""
+        settings = _settings(qubits=[16, 32, 64, 128], time_budget_s=1.0, warmup_runs=0, num_trials=1)
+        results, info = run_target(fake_cudaq, resolve_target("tensornet-mps", "fp64"), None, settings,
+                                   log=_quiet, clock=lambda fn, n, shots: 5.0 if n >= 32 else 0.01)
+        assert sorted(results, key=int) == ["16", "32"]
+        assert "time budget" in info["stopped_early"]
