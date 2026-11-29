@@ -1,13 +1,21 @@
-# NVIDIA CUDA-Q Benchmark Container
-# Best practices: official NVIDIA base image, minimal layers, non-root user
+# CUDA-Q benchmark container.
+#
+# Build:      docker build -t cudaq-bench .
+# Benchmark:  docker run --rm --gpus all -v "$PWD/data:/app/data" cudaq-bench
+# Plots:      docker run --rm -v "$PWD/data:/app/data" -v "$PWD/reports:/app/reports" \
+#               --entrypoint python3 cudaq-bench benchmarks/plot_results.py
+# Dashboard:  docker run --rm -p 8501:8501 -v "$PWD/data:/app/data" --entrypoint streamlit \
+#               cudaq-bench run dashboard/app.py --server.address=0.0.0.0
 
 FROM nvidia/cuda:12.6.2-runtime-ubuntu24.04
 
-# Set working directory
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    MPLBACKEND=Agg
+
 WORKDIR /app
 
-# Install Python and dependencies in one layer to minimize image size
-# openmpi-bin and libopenmpi-dev added for distributed scaling (nvidia-mqpu)
+# openmpi is only needed for MPI-distributed (mgpu) runs; kept so those work out of the box.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
@@ -16,31 +24,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements first for better Docker layer caching
+# Dependencies first so code changes don't invalidate this layer.
 COPY requirements.txt /app/requirements.txt
-
-# Install Python packages from requirements.txt without cache to reduce image bloat
 RUN python3 -m pip install --no-cache-dir --break-system-packages -r requirements.txt
 
-# Create non-root user for security best practices
-RUN useradd -m benchmark_user
+RUN useradd -m benchmark_user \
+    && mkdir -p /app/data /app/reports \
+    && chown -R benchmark_user:benchmark_user /app
 
-# Explicitly create directories with correct ownership before copying
-RUN mkdir -p /app/data /app/reports /app/dashboard && chown -R benchmark_user:benchmark_user /app
-
-# Expose Streamlit port
-EXPOSE 8501
-
-# Copy necessary application files with proper ownership
-COPY --chown=benchmark_user:benchmark_user config.yaml /app/config.yaml
+COPY --chown=benchmark_user:benchmark_user config.yaml utils.py /app/
 COPY --chown=benchmark_user:benchmark_user benchmarks/ /app/benchmarks/
 COPY --chown=benchmark_user:benchmark_user dashboard/ /app/dashboard/
-# We don't copy data/ or reports/ locally because they are meant for output, and we already created them with correct permissions above.
 
 USER benchmark_user
+EXPOSE 8501
 
-# Set entry point to the benchmark script
 ENTRYPOINT ["python3", "benchmarks/hybrid_scaling_test.py"]
-
-# Default arguments (can be overridden at runtime or via config.yaml)
 CMD ["--config", "config.yaml"]

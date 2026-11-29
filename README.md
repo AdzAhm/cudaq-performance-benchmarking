@@ -5,146 +5,245 @@
 ![Docker](https://img.shields.io/badge/Docker-Containerized-2496ED)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![CI](https://github.com/AdzAhm/cudaq-performance-benchmarking/actions/workflows/ci.yml/badge.svg)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/AdzAhm/cudaq-performance-benchmarking/blob/main/notebooks/run_on_colab.ipynb)
 
-A comparative performance analysis evaluating execution latency scaling across classical CPU execution architectures versus hardware-accelerated GPU pipelines using the **NVIDIA CUDA-Q** framework.
+This suite measures how circuit-simulation latency scales with qubit count on a CPU simulator and on NVIDIA GPU simulators, using the **NVIDIA CUDA-Q** framework.
 
-## Project Overview
-This project benchmarks the performance characteristics of simulating multi-qubit states under varying hardware backends. 
+> This is *quantum emulation*: the circuits run as simulations on classical hardware (x86 CPU or NVIDIA GPU), not on a physical QPU.
 
-**Note:** This project performs *Quantum Emulation* on classical hardware (NVIDIA GPU/x86 CPU). It does not execute on a physical QPU.
+An *n*-qubit state vector holds 2ⁿ complex amplitudes, so memory and work grow **exponentially** (O(2ⁿ)): each extra qubit doubles both. This suite finds where a multithreaded CPU simulator breaks down and how far a GPU pushes that limit. It records every number needed to reproduce a run.
 
-As quantum state spaces scale exponentially O(N^2), traditional single-node CPU architectures face a steep computational wall. This suite models that breakdown and demonstrates how GPU-parallelized engines mitigate the scaling bottleneck. The repository is built with a modular, production-ready architecture featuring automated data logging, separated visualization pipelines, and containerized deployment.
+---
+
+## What it measures
+
+### Circuits
+
+| Circuit | Gates for *n* qubits | At 26 qubits | Why it is included |
+|---|---|---|---|
+| **GHZ** | 1 × H, (n−1) × CNOT | 26 gates | Shallow, maximally entangled baseline: mostly measures fixed overhead |
+| **HEA** (hardware-efficient ansatz, *L* layers, default 4) | L × (2n rotations + (n−1) CNOT) | 308 gates | The building block of VQE/QAOA variational circuits |
+| **QFT** (quantum Fourier transform) | n × H, n(n−1)/2 × controlled phase | 351 gates | Deepest workload; gate count grows as n², with all-to-all two-qubit gates |
+
+The QFT leaves out the final bit-reversal swaps, which only relabel qubits. Its rotation angles (π/2ᵏ) are computed on the host and passed to the kernel. Every result point records its gate counts, so the dashboard can show **gates per second** as well as latency.
+
+### Targets
+
+| Target | Hardware | Precision | Notes |
+|---|---|---|---|
+| `qpp-cpu` | CPU (OpenMP) | always float64 | Ignores noise models, so it is skipped in noisy runs |
+| `nvidia` | 1 GPU (cuStateVec) | float32 **or** float64 | Precision is passed explicitly: `set_target("nvidia", option="fp64")` |
+| `nvidia-mqpu` | all GPUs | float32 or float64 | Runs a batch of circuits spread over GPUs with `sample_async` and reports **amortized time per circuit** |
+| `density-matrix-cpu` | CPU | always float64 | Exact noise simulation; memory grows as 4ⁿ |
+
+### Modes
+
+- **Sampling** (default): `cudaq.sample`, which does state evolution plus measurement sampling.
+- **Evolution only** (`--evolution-only`): `cudaq.get_state`, which applies the gates and skips sampling.
+- **Noisy** (`--noise p`): depolarizing noise on every gate. The 1-qubit channel goes on H/RX/RZ and the 2-qubit channel on CNOT and the QFT's controlled phase. This runs on `density-matrix-cpu`, or on `nvidia` with trajectory simulation.
+
+When both a sampling run and an evolution-only run exist, the plotter also draws a **sampling-overhead chart**: the time for `sample()` divided by the time for `get_state()`. Anything above 1× is time spent drawing shots rather than applying gates.
+
+---
+
+## Methodology
+
+1. **Warm-up at every size.** Before timing *n* qubits, the circuit runs untimed at that exact size (`warmup_runs`). This keeps JIT compilation and memory allocation out of the measurement.
+2. **Repeated trials.** Each point is timed `num_trials` times with `time.perf_counter`. Charts show the **median**, with the interquartile range shaded. Mean, std, min, max and every raw timing are kept in the JSON.
+3. **The precision is checked, not assumed.** After `set_target`, the suite reads the precision back from the runtime (`cudaq.get_target().get_precision()`). It records that value per target and warns on any mismatch.
+4. **Guard rails.** A target stops scaling when its median passes `time_budget_s`. A point is skipped when its state would not fit in memory (80 % of GPU memory, or 50 % of RAM for CPU targets). A runtime error such as out-of-memory ends that target's sweep and keeps the points measured so far.
+5. **Reproducibility.** Every result file records the CUDA-Q version, the GPU model, memory and driver, the CPU model, the core count, `OMP_NUM_THREADS`, and the full sweep settings. The hostname is left out on purpose because result files get committed. To pin the CPU thread count, set it in the environment before starting, e.g. `OMP_NUM_THREADS=8 python benchmarks/run_all.py`.
+
+State size per qubit count:
+
+| Qubits | 20 | 24 | 26 | 28 | 30 | 32 |
+|---|---|---|---|---|---|---|
+| float64 state vector | 16 MiB | 256 MiB | 1 GiB | 4 GiB | 16 GiB | 64 GiB |
+| float32 state vector | 8 MiB | 128 MiB | 512 MiB | 2 GiB | 8 GiB | 32 GiB |
+
+---
+
+## Results
+
+> **Read this first.** The committed results in `data/` came from an earlier version of this suite, run on an NVIDIA T4. That version never actually changed the GPU precision. It set an environment variable that CUDA-Q does not read, so **both** files ran the GPU at CUDA-Q's default **float32**, while `qpp-cpu` always runs float64. That is why `benchmark_results_float32.json` and `benchmark_results_float64.json` match to within noise for the GPU. The sweep also stopped at 18 qubits, where the state is only 4 MiB. Re-run the current version (see [Quick start](#quick-start)) to get a like-for-like comparison at sizes where the GPU is actually loaded.
+
+These runs predate the QFT circuit and the multi-layer HEA, so they only cover GHZ and a one-layer HEA.
+
+**HEA circuit (1 layer), 500 shots, median of 3 trials**
+
+![HEA scaling](./reports/benchmark_chart_hea_float64.png)
+![HEA speedup](./reports/speedup_chart_hea_float64.png)
+
+**GHZ circuit**
+
+![GHZ scaling](./reports/benchmark_chart_ghz_float64.png)
+![GHZ speedup](./reports/speedup_chart_ghz_float64.png)
+
+| Qubits | HEA `qpp-cpu` | HEA `nvidia` | HEA speedup | GHZ `qpp-cpu` | GHZ `nvidia` | GHZ speedup |
+|---|---|---|---|---|---|---|
+| 4 | 0.73 ms | 0.81 ms | 0.9× | 0.60 ms | 0.96 ms | 0.6× |
+| 10 | 8.9 ms | 1.4 ms | 6.5× | 3.1 ms | 0.97 ms | 3.2× |
+| 14 | 224 ms | 1.9 ms | 120× | 75 ms | 1.1 ms | 68× |
+| 18 | 5.8 s | 2.5 ms | 2,337× | 2.5 s | 1.5 ms | 1,678× |
+
+### What the data does and does not show
+
+- **Fixed overhead dominates small circuits.** At 4–6 qubits both backends take about 1 ms per `sample` call, and the CPU is sometimes slightly faster. Kernel launch and per-call costs swamp the actual math.
+- **The GPU is barely working at these sizes.** From 4 to 18 qubits its latency only grows about 3×, while the state grows 16,384×. A 4 MiB state cannot load a GPU. Its scaling curve only starts somewhere past 20 qubits, which the current default sweep (up to 26, with deeper circuits) covers.
+- **CPU latency grows faster than the state.** From 10 qubits on, `qpp-cpu` slows by 4–6× for every 2 qubits added. At 18 qubits a one-layer HEA takes about 6 s. That is far more than applying ~50 gates to 2¹⁸ amplitudes should cost, which suggests the 500-shot **sampling** step dominates on the CPU. `run_all.py` now records an evolution-only run next to the sampling run and draws the sampling-overhead chart, which will confirm or rule this out.
+- **`nvidia-mqpu` matched `nvidia`** in the old data because a plain `cudaq.sample` call always runs on QPU 0. The current version measures multi-GPU batch throughput instead.
+
+---
+
+## Quick start
+
+CUDA-Q runs on **Linux or WSL2** and has no native Windows build. GPU targets need an NVIDIA GPU and driver. CPU targets work anywhere CUDA-Q installs. No GPU machine? Use Google Colab.
+
+### Google Colab (no local setup)
+
+Open [`notebooks/run_on_colab.ipynb`](https://colab.research.google.com/github/AdzAhm/cudaq-performance-benchmarking/blob/main/notebooks/run_on_colab.ipynb) in Colab, choose **Runtime → Change runtime type → T4 GPU**, then **Runtime → Run all**. The notebook:
+
+1. clones the repo and installs CUDA-Q
+2. runs a one-minute check
+3. runs the full matrix up to 28 qubits, which takes about an hour on a free T4
+4. shows the charts
+5. downloads `results.zip` (and copies it to Google Drive if you allow it)
+
+Unzip it into your clone so it overwrites `data/` and `reports/`, then commit.
+
+Colab VMs have only 2 CPU cores, so the CPU baseline is slower there than on a desktop CPU, and speedups look larger. The core count is saved in every result file.
+
+### Local
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+python benchmarks/run_all.py --quick   # ~1 minute check that everything works
+python benchmarks/run_all.py           # full matrix: fp64, fp32, evolution-only, noisy, then all charts
+```
+
+`run_all.py` runs each mode in turn, keeps going if one fails, and finishes by regenerating every chart in `reports/`. To run a single mode yourself:
+
+```bash
+python benchmarks/hybrid_scaling_test.py                      # config.yaml defaults (float64)
+python benchmarks/hybrid_scaling_test.py --precision fp32     # GPU in single precision
+python benchmarks/hybrid_scaling_test.py --evolution-only     # gate application only, no sampling
+python benchmarks/hybrid_scaling_test.py --targets density-matrix-cpu nvidia --noise 0.01 --max-qubits 12
+python benchmarks/hybrid_scaling_test.py --circuits qft --hea-layers 8 --max-qubits 28
+
+python benchmarks/plot_results.py      # charts for every data/benchmark_results_*.json -> reports/
+streamlit run dashboard/app.py         # interactive dashboard on http://localhost:8501
+```
+
+Each mode writes to its own file, so runs never overwrite each other: `benchmark_results_float64.json`, `benchmark_results_float32.json`, `benchmark_results_float64_evolution.json`, `benchmark_results_float64_noise0.01.json`.
+
+### Docker
+
+Requires the NVIDIA Container Toolkit. `--user` makes the output files belong to you, not to the container user.
+
+```bash
+docker build -t cudaq-bench .
+
+# Benchmark (config.yaml defaults; append flags to override, e.g. --precision fp32)
+docker run --rm --gpus all --user "$(id -u):$(id -g)" -v "$PWD/data:/app/data" cudaq-bench
+
+# Charts
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/app/data" -v "$PWD/reports:/app/reports" \
+  --entrypoint python3 cudaq-bench benchmarks/plot_results.py
+
+# Dashboard on http://localhost:8501
+docker run --rm -p 8501:8501 -v "$PWD/data:/app/data" \
+  --entrypoint streamlit cudaq-bench run dashboard/app.py --server.address=0.0.0.0
+```
+
+### Multi-GPU
+
+Add `nvidia-mqpu` to `targets`. CUDA-Q creates one virtual QPU per visible GPU (`CUDAQ_MQPU_NGPUS` caps the count). Each point times a batch of `mqpu_batch_size` circuits dispatched round-robin with `sample_async` and divides the time by the batch size. On *k* GPUs the result should approach 1/*k* of the single-GPU latency. On a single-GPU machine the two match.
+
+---
+
+## Configuration
+
+Set values in `config.yaml`. Any value can be overridden on the command line (`--help` lists every flag).
+
+| Config key | CLI flag | Default | Description |
+|---|---|---|---|
+| `min_qubits` / `max_qubits` / `step` | `--min-qubits` / `--max-qubits` / `--step` | 4 / 26 / 2 | Qubit sweep |
+| `shots` | `--shots` | 1000 | Measurement shots per trial |
+| `num_trials` | `--num-trials` | 5 | Timed trials per point |
+| `warmup_runs` | `--warmup-runs` | 1 | Untimed runs per point |
+| `time_budget_s` | `--time-budget` | 30 | Stop a target once its median exceeds this (seconds) |
+| `max_state_memory_gb` | — | auto | Largest state to attempt; auto = 80 % GPU memory / 50 % RAM |
+| `targets` | `--targets` | `qpp-cpu nvidia` | See [Targets](#targets) |
+| `circuits` | `--circuits` | `ghz hea qft` | Circuits to run |
+| `hea_layers` | `--hea-layers` | 4 | Layers in the HEA circuit |
+| `precision` | `--precision` | float64 | `float32`/`fp32` or `float64`/`fp64` (GPU targets) |
+| `evolution_only` | `--evolution-only` | false | Time `get_state` instead of `sample` |
+| `noise_probability` | `--noise` | 0.0 | Depolarizing probability per gate (0–0.75) |
+| `mqpu_batch_size` | — | 8 | Circuits per batch for `nvidia-mqpu` |
+| `output_file` | `--output` | `data/benchmark_results.json` | Base path; precision/mode suffix added |
+
+## Output format
+
+```jsonc
+{
+  "metadata": {
+    "schema_version": 2,
+    "precision": "float64", "shots": 1000, "num_trials": 5, "evolution_only": false, "noise_probability": 0.0,
+    "circuits": ["ghz", "hea", "qft"], "hea_layers": 4,
+    "targets": {                       // what actually ran, per target/circuit
+      "nvidia_hea": {"precision": "float64", "precision_verified": true, "mode": "sample",
+                     "num_qpus": 1, "stopped_early": null}
+    },
+    "skipped": [],                     // targets that could not run, with the reason
+    "system": {"cudaq_version": "...", "gpus": [{"name": "...", "memory_bytes": 0, "driver": "..."}], "...": "..."}
+  },
+  "results": {
+    "nvidia_hea": {
+      "20": {"median": 0.0021, "mean": 0.0022, "std": 0.0001, "min": 0.0020, "max": 0.0024,
+             "p25": 0.0021, "p75": 0.0022, "raw": [...], "state_bytes": 16777216,
+             "gates": {"single_qubit": 160, "two_qubit": 76, "total": 236}}
+    }
+  }
+}
+```
+
+The charts and dashboard also read older files (single floats, or multi-trial files without per-target precision) and flag them as legacy.
+
+---
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt   # no CUDA-Q needed
+ruff check .
+pytest
+```
+
+The unit tests run the real benchmark code against a fake `cudaq` module (`tests/conftest.py`). The fake reproduces the behaviour that matters, including the `nvidia` target defaulting to fp32. CI also installs real CUDA-Q and runs `run_all.py --quick` on the CPU targets (all three circuits in sampling, evolution-only and noisy modes, plus every chart). That catches API mismatches the fake cannot.
 
 ```text
 cudaq-performance-benchmarking/
 ├── benchmarks/
-│   ├── hybrid_scaling_test.py   # Core CLI execution and JSON data logging
-│   └── plot_results.py          # Decoupled visualization generation
-├── dashboard/
-│   └── app.py                   # Interactive Streamlit web dashboard
-├── data/
-│   └── benchmark_results_*.json # Structured output from simulation runs
-├── reports/
-│   └── benchmark_chart_*.png    # Generated log-scale performance artifacts
-├── tests/
-│   └── test_benchmark.py        # Unit tests (CPU-only, no GPU required)
-├── .github/
-│   └── workflows/ci.yml         # GitHub Actions CI pipeline
-├── Dockerfile                   # Environment provisioning (NVIDIA base image)
-├── config.yaml                  # Configuration file for benchmarking tests
-├── requirements.txt             # Python dependency specification
-├── LICENSE
-└── README.md
-```
-
-## Architectural Metrics & Analysis
-The benchmarking suite evaluates state-vector tracking from 4 to 18 qubits using 500 execution shots per scale sequence. Each qubit count is benchmarked over **multiple independent trials** (configurable via `num_trials`, default: 3), recording the mean, standard deviation, and minimum latency for statistical rigor. To ensure scientific accuracy, a JIT-compilation "warm-up" circuit is executed for *every* specific qubit size prior to its measuring loop. This prevents dynamic AST compilation and driver overheads from skewing the true algorithmic latency metrics.
-
-### Benchmarked Circuits
-The suite now dynamically tests multiple circuit architectures to evaluate workload diversity:
-1. **GHZ State:** A highly entangled sequence acting as a baseline metric.
-2. **Hardware Efficient Ansatz (HEA):** A parameterized circuit heavily used in Variational Quantum Eigensolvers (VQE) and QAOA, consisting of dense single-qubit rotations (`RX`, `RZ`) followed by entangling `CX` layers.
-
-### Measurement Overhead vs State Vector Evolution
-In a state-vector simulator, calling a sampling function (like `cudaq.sample`) performs two expensive tasks: 
-1. **State Vector Evolution:** Multiplying the state vector by the quantum gates.
-2. **Measurement Overhead:** Collapsing the computed wavefunction into a probability distribution and drawing samples from it.
-
-By default, this suite benchmarks the full sampling pipeline. If your goal is strictly benchmarking the computational limit of simulating gates, you can use the `--evolution-only` flag to isolate the raw matrix multiplication speed using `cudaq.get_state()`. Note: This flag is incompatible with noise modeling.
-
-### Noise Modeling
-You can introduce a Depolarizing Channel to simulate the decoherence inherent in NISQ devices. Setting `noise_probability: 0.01` (or any positive value) in the `config.yaml` applies depolarization noise to **every gate on every qubit** in the circuit — all single-qubit gates (`RX`, `RZ`, `H`) across all indices and all two-qubit `CX` gates across all adjacent pairs. Noise simulation forces density matrix tracking or stochastic sampling, vastly increasing the computational complexity.
-
-### Interactive Streamlit Dashboard
-Instead of generating static PNG charts, this suite now features a fully interactive web dashboard built with **Streamlit**. You can dynamically filter targets, select quantum circuits, and visualize performance bottlenecks right in your browser. The dashboard automatically handles both legacy single-value data and the newer multi-trial statistical format.
-
-### Performance Artifacts (Static)
-While the web dashboard provides the best experience, the static charts generated from the baseline precision are included below:
-
-**GHZ Circuit Scaling**
-![Performance Scaling Analysis - GHZ](./reports/benchmark_chart_ghz_float64.png)
-
-**HEA Circuit Scaling**
-![Performance Scaling Analysis - HEA](./reports/benchmark_chart_hea_float64.png)
-
-### Precision Scaling (`float32` vs `float64`)
-By default, CUDA-Q and the benchmark suite execute with **Double Precision (`float64`)**. You can configure the suite to evaluate **Single Precision (`float32`)** by changing the `precision` key in `config.yaml`. Single precision cuts the memory bandwidth and footprint in half, which drastically alters the GPU scaling curve and delays the VRAM saturation point for extremely large qubit counts.
-
-Output filenames are automatically suffixed with the precision (e.g., `benchmark_results_float64.json`) to prevent data from being overwritten when running multiple precision configurations.
-
-### Key Observations
-1. **The Initialization Tax Eliminated:** Previously, the GPU exhibited severe latency at low qubit volumes due to driver and kernel JIT compilation overhead. By executing a JIT warm-up circuit inside the benchmark loop, this initialization tax is entirely decoupled. Consequently, the GPU matches or slightly outperforms the CPU even at minimal qubit volumes (N=4).
-2. **The True Efficiency Crossover:** Because PCIe bus transfer and kernel launch overheads remain essentially constant (approx. ~1ms), the GPU pipeline operates highly efficiently across all tested volumes. The true computational divergence occurs around 12 qubits, where the CPU's cache can no longer contain the state vector.
-3. **Exponential Classical Degradation:** Beyond 12 qubits, the CPU execution latency scales exponentially due to the $O(2^N)$ growth of the underlying complex state vectors.
-4. **Massive Parallel Throughput:** The NVIDIA GPU pipeline maintains a near-flat execution latency up to 18 qubits, leveraging dense Streaming Multiprocessor (SM) arrays to compute matrix transformations simultaneously without hitting VRAM bottlenecks.
-
-## Technical Toolchain
-* **Framework:** NVIDIA CUDA-Q
-* **Hardware Acceleration Engine:** NVIDIA T4 GPU (via cuStateVec)
-* **Classical Simulation Target:** qpp-cpu (OpenMP-accelerated host simulator)
-* **Distributed Target:** nvidia-mqpu (MPI-based Multi-GPU orchestration)
-* **Data Pipeline:** JSON Structured Logging / Matplotlib
-* **CI/CD:** GitHub Actions (lint, test, Docker build)
-
----
-
-## Configuration Reference
-
-All parameters can be set in `config.yaml` and overridden via CLI flags:
-
-| Parameter | Config Key | CLI Flag | Default | Description |
-|---|---|---|---|---|
-| Min Qubits | `min_qubits` | `--min-qubits` | 4 | Starting qubit count |
-| Max Qubits | `max_qubits` | `--max-qubits` | 16 | Ending qubit count |
-| Step | `step` | `--step` | 2 | Qubit count increment |
-| Shots | `shots` | `--shots` | 500 | Measurement shots per trial |
-| Trials | `num_trials` | `--num-trials` | 3 | Independent trials per qubit count |
-| Precision | `precision` | `--precision` | float64 | Simulation precision (float32/float64) |
-| Evolution Only | `evolution_only` | `--evolution-only` | false | Benchmark state vector evolution only |
-| Noise Probability | `noise_probability` | — | 0.0 | Depolarizing channel probability |
-| Targets | `targets` | — | [qpp-cpu, nvidia] | Simulation backends to benchmark |
-| Circuits | `circuits` | — | [ghz] | Circuit architectures to test |
-
----
-
-## How to Run
-
-### Option 1: Containerized Deployment (Recommended)
-Avoid local dependency conflicts by running the suite via Docker. Ensure your host system has the NVIDIA Container Toolkit installed. The container securely uses a non-root user, maps permissions automatically, and pre-installs OpenMPI for multi-GPU scaling.
-
-```bash
-# 1. Build the image
-docker build -t cudaq-bench .
-
-# 2. Run the benchmarking suite standard
-docker run --gpus all -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports cudaq-bench
-
-# 3. Distributed Scaling (Multi-GPU via MPI)
-docker run --gpus all -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports cudaq-bench mpirun -np 2 python3 benchmarks/hybrid_scaling_test.py
-
-# 4. Launch the Interactive Web Dashboard
-docker run -p 8501:8501 -v $(pwd)/data:/app/data cudaq-bench streamlit run dashboard/app.py
-```
-
-### Option 2: Local Python Environment
-If running natively, provision an environment with access to an active NVIDIA GPU runtime and OpenMPI.
-
-```bash
-# 1. Install dependencies
-pip install -r requirements.txt
-
-# 2. Execute the core benchmarking pipeline using config.yaml defaults
-python benchmarks/hybrid_scaling_test.py 
-
-# 3. (Optional) Run with MPI for Multi-GPU distribution
-mpirun -np 2 python benchmarks/hybrid_scaling_test.py
-
-# 4. Generate the performance graph
-python benchmarks/plot_results.py
-
-# 5. Run the unit tests
-pytest tests/ -v
+│   ├── hybrid_scaling_test.py   # CLI + CUDA-Q kernels (GHZ, HEA, QFT)
+│   ├── bench_core.py            # Settings, target/precision handling, timing, noise (no CUDA-Q import)
+│   ├── run_all.py               # One command: every mode, then every chart
+│   └── plot_results.py          # Scaling, speedup and sampling-overhead charts
+├── dashboard/app.py             # Streamlit dashboard
+├── notebooks/run_on_colab.ipynb # Run everything on a Colab GPU and download the results
+├── utils.py                     # Result-reading helpers shared by charts and dashboard
+├── data/                        # Result JSON files
+├── reports/                     # Generated charts
+├── tests/                       # pytest suite (fake cudaq, runner, plots, dashboard, utils)
+├── .github/workflows/ci.yml     # Lint, tests (py3.10/3.12), CUDA-Q CPU smoke test, Docker build
+├── config.yaml
+├── Dockerfile
+├── pyproject.toml               # ruff + pytest config
+├── requirements.txt             # Runtime (includes cudaq)
+└── requirements-dev.txt         # Tests and lint (no cudaq)
 ```
 
 ## License
-Distributed under the MIT License. See LICENSE for more information.
+
+Distributed under the MIT License. See [LICENSE](LICENSE).

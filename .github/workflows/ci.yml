@@ -6,47 +6,96 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
-
-      - name: Install ruff
-        run: pip install ruff
-
-      - name: Run ruff check
-        run: ruff check benchmarks/ dashboard/ tests/
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install ruff==0.16.2
+      - run: ruff check .
 
   test:
-    name: Unit Tests
+    name: Unit tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -v --tb=short
 
-      - name: Install test dependencies
+  cudaq-smoke:
+    # Runs the real benchmark against CUDA-Q's CPU simulators (no GPU on hosted
+    # runners). Catches API mistakes the fake-cudaq unit tests cannot.
+    name: CUDA-Q smoke test (CPU targets)
+    runs-on: ubuntu-latest
+    env:
+      OUT: /tmp/smoke
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Full matrix via run_all.py (sampling fp64/fp32, evolution, noisy)
+        run: >
+          python benchmarks/run_all.py --quick --targets qpp-cpu --noise-targets density-matrix-cpu
+          --results-dir "$OUT/data" --reports-dir "$OUT/reports"
+      - name: Noisy run with qpp-cpu (must be skipped, density-matrix-cpu must run)
+        run: >
+          python benchmarks/hybrid_scaling_test.py --targets qpp-cpu density-matrix-cpu --noise 0.01
+          --min-qubits 2 --max-qubits 4 --num-trials 2 --shots 100 --output "$OUT/skip/results.json"
+      - name: Check result files
         run: |
-          pip install pytest matplotlib pyyaml streamlit plotly pandas
-
-      - name: Run tests
-        run: pytest tests/ -v --tb=short
+          python - <<'EOF'
+          import json, os
+          out = os.environ["OUT"]
+          def load(*parts):
+              with open(os.path.join(out, *parts)) as fh:
+                  return json.load(fh)
+          cpu_keys = {f"qpp-cpu_{c}" for c in ("ghz", "hea", "qft")}
+          for name in ("benchmark_results_float64.json", "benchmark_results_float32.json",
+                       "benchmark_results_float64_evolution.json"):
+              data = load("data", name)
+              assert set(data["results"]) == cpu_keys, (name, data["metadata"]["skipped"])
+              assert data["metadata"]["targets"]["qpp-cpu_qft"]["precision"] == "float64"
+              assert sorted(map(int, data["results"]["qpp-cpu_qft"])) == [2, 4, 6, 8]
+              assert data["results"]["qpp-cpu_hea"]["8"]["gates"]["total"] == 4 * (16 + 7)
+          noisy = load("data", "benchmark_results_float64_noise0.005.json")
+          assert set(noisy["results"]) == {f"density-matrix-cpu_{c}" for c in ("ghz", "hea", "qft")}, noisy["metadata"]
+          skip = load("skip", "results_float64_noise0.01.json")
+          assert skip["metadata"]["skipped"][0]["target"] == "qpp-cpu"
+          assert "density-matrix-cpu_qft" in skip["results"]
+          charts = sorted(os.listdir(os.path.join(out, "reports")))
+          assert any(c.startswith("sampling_overhead_") for c in charts), charts
+          print("smoke results OK:", len(charts), "charts")
+          EOF
 
   docker-build:
-    name: Docker Build
+    name: Docker build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build Docker image
-        run: docker build -t cudaq-bench .
+      - run: docker build -t cudaq-bench .
