@@ -32,12 +32,19 @@ def build_runs(args: argparse.Namespace) -> list[tuple[str, list[str]]]:
     common = ["--config", args.config, "--output", os.path.join(args.results_dir, "benchmark_results.json")]
     if args.quick:
         common += QUICK_ARGS
+    # Sweep overrides apply to every run (later flags win over --quick).
+    for flag in ("time_budget", "num_trials", "shots"):
+        value = getattr(args, flag)
+        if value is not None:
+            common += [f"--{flag.replace('_', '-')}", str(value)]
     targets = ["--targets", *args.targets] if args.targets else []
+    # --max-qubits only applies to the noiseless runs: the noisy run has its own cap.
+    noiseless = common + targets + (["--max-qubits", str(args.max_qubits)] if args.max_qubits else [])
 
-    runs = [("float64 sampling", common + targets + ["--precision", "fp64"])]
+    runs = [("float64 sampling", noiseless + ["--precision", "fp64"])]
     if not args.skip_fp32:
-        runs.append(("float32 sampling", common + targets + ["--precision", "fp32"]))
-    runs.append(("float64 evolution only", common + targets + ["--precision", "fp64", "--evolution-only"]))
+        runs.append(("float32 sampling", noiseless + ["--precision", "fp32"]))
+    runs.append(("float64 evolution only", noiseless + ["--precision", "fp64", "--evolution-only"]))
     if not args.skip_noise:
         noisy = common + ["--precision", "fp64", "--noise", str(args.noise), "--targets", *args.noise_targets]
         if not args.quick:
@@ -51,6 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default="config.yaml", help="Benchmark config (default: config.yaml)")
     parser.add_argument("--quick", action="store_true", help="Tiny sweep (2-8 qubits, 2 trials) to test the setup")
     parser.add_argument("--targets", nargs="+", help="Override the config's targets for the noiseless runs")
+    parser.add_argument("--max-qubits", type=int, help="Largest qubit count for the noiseless runs")
+    parser.add_argument("--time-budget", type=float, help="Stop a target once its median exceeds this (seconds)")
+    parser.add_argument("--num-trials", type=int, help="Timed trials per point")
+    parser.add_argument("--shots", type=int, help="Measurement shots per trial")
     parser.add_argument(
         "--noise-targets", nargs="+", default=["density-matrix-cpu", "nvidia"],
         help="Targets for the noisy run (default: density-matrix-cpu nvidia)",

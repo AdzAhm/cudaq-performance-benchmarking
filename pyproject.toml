@@ -30,3 +30,4 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["BLE"]
+"notebooks/*" = ["E501"]  # long shell commands read better on one line

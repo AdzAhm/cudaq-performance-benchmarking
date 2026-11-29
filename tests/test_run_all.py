@@ -41,3 +41,19 @@ def test_failed_run_does_not_stop_the_others(load_cli, tmp_path):
     assert len(result["outputs"]) == 2
     assert len(result["failures"]) == 1
     assert "noisy" in result["failures"][0][0]
+
+
+def test_sweep_overrides_reach_noiseless_runs_only(load_cli):
+    run_all = load_cli(FakeCudaq(), module="run_all")
+    args = run_all.build_parser().parse_args(
+        ["--quick", "--max-qubits", "28", "--time-budget", "15", "--num-trials", "3"]
+    )
+    runs = dict(run_all.build_runs(args))
+    parse = run_all.hybrid_scaling_test.build_parser().parse_args  # last flag wins, as in a real run
+
+    fp64 = parse(runs["float64 sampling"])
+    assert (fp64.max_qubits, fp64.time_budget, fp64.num_trials) == (28, 15.0, 3)  # beats --quick's values
+
+    noisy = parse(next(v for k, v in runs.items() if k.startswith("float64 noisy")))
+    assert noisy.max_qubits == 8  # --max-qubits never reaches the density-matrix run
+    assert noisy.num_trials == 3

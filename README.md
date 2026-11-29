@@ -5,6 +5,7 @@
 ![Docker](https://img.shields.io/badge/Docker-Containerized-2496ED)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![CI](https://github.com/AdzAhm/cudaq-performance-benchmarking/actions/workflows/ci.yml/badge.svg)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/AdzAhm/cudaq-performance-benchmarking/blob/main/notebooks/run_on_colab.ipynb)
 
 This suite measures how circuit-simulation latency scales with qubit count on a CPU simulator and on NVIDIA GPU simulators, using the **NVIDIA CUDA-Q** framework.
 
@@ -96,7 +97,21 @@ These runs predate the QFT circuit and the multi-layer HEA, so they only cover G
 
 ## Quick start
 
-CUDA-Q runs on **Linux or WSL2** and has no native Windows build. GPU targets need an NVIDIA GPU and driver. CPU targets work anywhere CUDA-Q installs.
+CUDA-Q runs on **Linux or WSL2** and has no native Windows build. GPU targets need an NVIDIA GPU and driver. CPU targets work anywhere CUDA-Q installs. No GPU machine? Use Google Colab.
+
+### Google Colab (no local setup)
+
+Open [`notebooks/run_on_colab.ipynb`](https://colab.research.google.com/github/AdzAhm/cudaq-performance-benchmarking/blob/main/notebooks/run_on_colab.ipynb) in Colab, choose **Runtime → Change runtime type → T4 GPU**, then **Runtime → Run all**. The notebook:
+
+1. clones the repo and installs CUDA-Q
+2. runs a one-minute check
+3. runs the full matrix up to 28 qubits, which takes about an hour on a free T4
+4. shows the charts
+5. downloads `results.zip` (and copies it to Google Drive if you allow it)
+
+Unzip it into your clone so it overwrites `data/` and `reports/`, then commit.
+
+Colab VMs have only 2 CPU cores, so the CPU baseline is slower there than on a desktop CPU, and speedups look larger. The core count is saved in every result file.
 
 ### Local
 
@@ -216,6 +231,7 @@ cudaq-performance-benchmarking/
 │   ├── run_all.py               # One command: every mode, then every chart
 │   └── plot_results.py          # Scaling, speedup and sampling-overhead charts
 ├── dashboard/app.py             # Streamlit dashboard
+├── notebooks/run_on_colab.ipynb # Run everything on a Colab GPU and download the results
 ├── utils.py                     # Result-reading helpers shared by charts and dashboard
 ├── data/                        # Result JSON files
 ├── reports/                     # Generated charts
