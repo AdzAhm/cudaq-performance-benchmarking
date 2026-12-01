@@ -1,11 +1,8 @@
-# Issue for NVIDIA/cuda-quantum: qpp-cpu gate application
+# NVIDIA/cuda-quantum#6014: qpp-cpu gate application
 
-> **Status: ready to file, not yet filed.** File it from your own GitHub account with the **🐛 Bug Report** form at
-> https://github.com/NVIDIA/cuda-quantum/issues/new/choose. Each section below maps to one form field. No existing
-> issue covers this (searched "qpp-cpu slow", "qpp performance", "qpp apply", "qpp-cpu performance"; the only hit,
-> #4287, is an unrelated error message). Source lines were checked at the commit the measured `cudaq` 0.15.1 wheel
-> was built from (`aca5853`). The minimal script below was run as-is on Google Colab on 2026-12-01; its output is
-> included.
+> **Status: filed on 2026-12-01 as [NVIDIA/cuda-quantum#6014](https://github.com/NVIDIA/cuda-quantum/issues/6014).** This file keeps the text as filed,
+> section by section in the order of the 🐛 Bug Report form. Source lines were checked at the commit the measured
+> `cudaq` 0.15.1 wheel was built from (`aca5853`); the minimal script below was run as-is on Google Colab.
 
 ---
 

@@ -32,6 +32,7 @@ from experiments._common import DATA_DIR, FIG_DIR, REPORT_PATH, load_json  # noq
 
 QFT_PAPER = "https://arxiv.org/abs/2210.08468"
 T4_FP64 = "https://www.dell.com/support/kbdoc/en-us/000130819/hpc-applications-performance-with-turing"
+UPSTREAM_ISSUE = "https://github.com/NVIDIA/cuda-quantum/issues/6014"
 
 
 def fmt_s(seconds: float | None) -> str:
@@ -431,8 +432,8 @@ def section_sampling(r: Report) -> None:
                   "gap is the CPU simulator's own inefficiency (section 2).")
     out.append("\n" + r.figure("sampling_vs_shots.png", "sample time vs shots")
                + r.figure("sampling_per_shot.png", "per-shot cost")
-               + "\nA report for NVIDIA built from these numbers is in "
-                 "[upstream_issue_draft.md](upstream_issue_draft.md).\n")
+               + f"\nThese numbers were reported upstream as [NVIDIA/cuda-quantum#6014]({UPSTREAM_ISSUE}) "
+                 "(text kept in [upstream_issue_draft.md](upstream_issue_draft.md)).\n")
     r.sections.append("".join(out))
 
 
