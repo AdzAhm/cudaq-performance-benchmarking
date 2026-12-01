@@ -187,7 +187,7 @@ Reading the source: qpp-cpu (Quantum++ at the commit CUDA-Q 0.15 bundles) comput
 
 ![per-shot cost](../reports/experiments/sampling_per_shot.png)
 
-A report for NVIDIA built from these numbers is in [upstream_issue_draft.md](upstream_issue_draft.md).
+These numbers were reported upstream as [NVIDIA/cuda-quantum#6014](https://github.com/NVIDIA/cuda-quantum/issues/6014) (text kept in [upstream_issue_draft.md](upstream_issue_draft.md)).
 
 ## Limitations
 
