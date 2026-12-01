@@ -3,6 +3,13 @@
 > **Status: filed on 2026-12-01 as [NVIDIA/cuda-quantum#6014](https://github.com/NVIDIA/cuda-quantum/issues/6014).** This file keeps the text as filed,
 > section by section in the order of the 🐛 Bug Report form. Source lines were checked at the commit the measured
 > `cudaq` 0.15.1 wheel was built from (`aca5853`); the minimal script below was run as-is on Google Colab.
+>
+> **Already fixed on `main`:** NVIDIA had merged [#5993](https://github.com/NVIDIA/cuda-quantum/pull/5993)
+> ("Applying state-vector gates in place") on 2026-11-26, five days before this issue was filed but after the 0.15.1
+> release measured here. It names the same root causes (per-digit indexing, double evaluation, the control-0 half,
+> the state copies) and reports 155 ns → under 1 ns per amplitude per gate. A follow-up comment on #6014 points to
+> it. The Quantum++ 7.1.1 upgrade in [#5989](https://github.com/NVIDIA/cuda-quantum/pull/5989) should also speed up
+> the density-matrix simulator, and upstream Quantum++ removed the double evaluation on its `dev` branch.
 
 ---
 

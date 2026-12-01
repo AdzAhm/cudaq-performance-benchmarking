@@ -429,3 +429,28 @@ class TestRunner:
         assert {p.name for p in (tmp_path / "d").iterdir()} == {
             "precision_accuracy.json", "method_crossover.json", "sampling_scaling.json"}
         assert (tmp_path / "REPORT.md").exists()
+
+
+class TestCpuFixNote:
+    """The report must say qpp-cpu was fixed upstream (#5993) only for results from releases without the fix."""
+
+    def _report(self, tmp_path, version):
+        data = tmp_path / "data"
+        data.mkdir()
+        records = [
+            {"target": "qpp-cpu", "qubits": 20, "evolution": 110.0, "sample": {"1": 110.0, "100000": 110.5}},
+            {"target": "nvidia", "qubits": 20, "evolution": 0.034, "sample": {"1": 0.025, "100000": 0.14}},
+        ]
+        _write(data / "sampling_scaling.json", {"records": records, "circuit": "hea", "hea_layers": 4,
+                                                "system": {"cudaq_version": version, "gpus": []}})
+        return make_report.build(data, tmp_path / "f", tmp_path / "R.md").read_text("utf-8")
+
+    def test_old_release_mentions_the_fix(self, tmp_path):
+        report = self._report(tmp_path, "CUDA-Q Version 0.15.1 (https://github.com/NVIDIA/cuda-quantum "
+                                        "aca5853a76d499ecc3d5f97c2e06163ae99d9c75)")
+        assert "pull/5993" in report
+        assert "This was CUDA-Q 0.15.1" in report
+
+    def test_newer_release_does_not(self, tmp_path):
+        report = self._report(tmp_path, "CUDA-Q Version 0.16.0")
+        assert "pull/5993" not in report

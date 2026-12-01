@@ -22,7 +22,7 @@ Measured with the [research experiments](#research-experiments). The full write-
 - **float32 costs almost nothing in accuracy and is 7× faster on a T4.** After 14,200 gates the infidelity is 1.6×10⁻¹¹. The visible error is a norm drift of 1.0×10⁻⁸ per gate, which cancels when probabilities are normalised. The 7× (not 2×) comes from the T4's weak float64 hardware.
 - **CUDA-Q's default gate fusion isn't always best.** `CUDAQ_FUSION_MAX_QUBITS=2` is 2.27× faster than the default for GHZ and 1.38× for QFT at 26 qubits.
 - **Tensor networks beat the state vector past its memory wall.** They win from 28 qubits on GHZ (2.1×) and HEA (3.6×) and reach 48 qubits. On the QFT the matrix-product-state backend is the *slowest* method, although the QFT barely entangles ([as proven by Chen, Stoudenmire & White](https://arxiv.org/abs/2210.08468)): its cost follows the long-range gates, not the entanglement.
-- **CUDA-Q's CPU simulator reaches only 0.4–1.5 % of memory bandwidth on Colab, and 1–3 % on a 4-core runner.** Every gate copies the whole state and does generic index arithmetic per amplitude. On the same Colab VM the T4 evolves a 20-qubit, 4-layer HEA **3,259× faster** (34 ms vs 110 s). Reported upstream as **[NVIDIA/cuda-quantum#6014](https://github.com/NVIDIA/cuda-quantum/issues/6014)**.
+- **CUDA-Q 0.15's CPU simulator reaches only 0.4–1.5 % of memory bandwidth on Colab, and 1–3 % on a 4-core runner.** Every gate copies the whole state and does generic index arithmetic per amplitude. On the same Colab VM the T4 evolves a 20-qubit, 4-layer HEA **3,259× faster** (34 ms vs 110 s). The analysis is in [NVIDIA/cuda-quantum#6014](https://github.com/NVIDIA/cuda-quantum/issues/6014). NVIDIA had independently fixed the same bottleneck on `main` in [#5993](https://github.com/NVIDIA/cuda-quantum/pull/5993), listing the same root causes; the fix isn't in a release yet. Their numbers: 155 ns → under 1 ns per amplitude per gate. Expect the CPU-vs-GPU gap to shrink a lot once it ships.
 
 ![float32 error decomposition](reports/experiments/precision_error_vs_gates.png)
 ![GPU roofline and fusion](reports/experiments/roofline_bandwidth_gpu.png)
@@ -135,6 +135,12 @@ python experiments/make_report.py --replot       # redraw charts and rewrite the
 - in the no-control path it computes each amplitude's coefficient twice.
 
 Reported upstream as **[NVIDIA/cuda-quantum#6014](https://github.com/NVIDIA/cuda-quantum/issues/6014)**, built from those measurements (1–3 % of memory bandwidth on a 4-core GitHub runner, 0.4–1.5 % on Colab's 2 vCPUs). The filed text is kept in [docs/upstream_issue_draft.md](docs/upstream_issue_draft.md).
+
+**Status upstream:**
+- **CUDA-Q:** NVIDIA had already fixed this on `main` in [#5993](https://github.com/NVIDIA/cuda-quantum/pull/5993) (merged 26 November 2026, after the 0.15.1 release measured here). It updates state-vector amplitudes in place with bit masks, and lists the same four root causes. A Quantum++ upgrade to 7.1.1 is in progress in [#5989](https://github.com/NVIDIA/cuda-quantum/pull/5989). Quantum++ 7 routes `qpp::apply` through its optimized qubit kernels, which should also speed up the density-matrix simulator.
+- **Quantum++:** the maintainer removed the double evaluation in the generic qudit path on the `dev` branch (`auto [coeff, index] = coeff_idx_ket(m, r);`).
+
+The CPU numbers in this repository therefore describe CUDA-Q 0.15.x. Re-running the experiments on a release that includes #5993 should show a much faster `qpp-cpu`.
 
 ---
 

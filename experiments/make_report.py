@@ -33,6 +33,9 @@ from experiments._common import DATA_DIR, FIG_DIR, REPORT_PATH, load_json  # noq
 QFT_PAPER = "https://arxiv.org/abs/2210.08468"
 T4_FP64 = "https://www.dell.com/support/kbdoc/en-us/000130819/hpc-applications-performance-with-turing"
 UPSTREAM_ISSUE = "https://github.com/NVIDIA/cuda-quantum/issues/6014"
+# NVIDIA rewrote qpp-cpu gate application in place on main after CUDA-Q 0.15.1 (merged 2026-11-26).
+CPU_FIX_PR = "https://github.com/NVIDIA/cuda-quantum/pull/5993"
+LAST_VERSION_WITHOUT_CPU_FIX = (0, 15, 1)
 
 
 def fmt_s(seconds: float | None) -> str:
@@ -72,6 +75,7 @@ class Report:
         self.findings: list[tuple[int, str]] = []  # (priority, text): lower prints first
         self.sections: list[str] = []
         self.gpu_name = ""
+        self.cudaq_version: tuple[int, ...] | None = None
 
     def find(self, priority: int, text: str) -> None:
         self.findings.append((priority, text))
@@ -282,7 +286,7 @@ def section_roofline(r: Report) -> None:
             r.find(6, f"**qpp-cpu applies gates at only {auto['bandwidth_gbs']:.2f} GB/s, "
                       f"{auto['fraction_of_peak']:.1%} of this machine's memory copy bandwidth** "
                       f"({auto['ns_per_amplitude']:.0f} ns per amplitude per gate at {auto['largest_qubits']} qubits): "
-                      "the CPU baseline is nowhere near memory-bound (see section 4).")
+                      "the CPU baseline is nowhere near memory-bound (see section 4)." + _cpu_fix_note(r))
         tag = f"_{profile}"
         out.append("\n" + r.figure(f"roofline_bandwidth{tag}.png", "effective bandwidth")
                    + r.figure(f"roofline_fusion{tag}.png", "fusion sweep")
@@ -429,15 +433,32 @@ def section_sampling(r: Report) -> None:
                    f"**{sp['ratio']:,.0f}×** faster.\n")
         r.find(0, f"**On the same Colab machine the GPU evolves a {sp['qubits']}-qubit {circuit} {sp['ratio']:,.0f}× "
                   f"faster than qpp-cpu** ({fmt_s(sp['gpu_seconds'])} vs {fmt_s(sp['cpu_seconds'])}). Part of that "
-                  "gap is the CPU simulator's own inefficiency (section 2).")
+                  "gap is the CPU simulator's own inefficiency (section 2)." + _cpu_fix_note(r))
     out.append("\n" + r.figure("sampling_vs_shots.png", "sample time vs shots")
                + r.figure("sampling_per_shot.png", "per-shot cost")
                + f"\nThese numbers were reported upstream as [NVIDIA/cuda-quantum#6014]({UPSTREAM_ISSUE}) "
-                 "(text kept in [upstream_issue_draft.md](upstream_issue_draft.md)).\n")
+                 "(text kept in [upstream_issue_draft.md](upstream_issue_draft.md))."
+               + (f" NVIDIA had independently fixed the same bottleneck on CUDA-Q's main branch in "
+                  f"[#5993]({CPU_FIX_PR}), after the release measured here; re-run on a release that includes it "
+                  "to see the new CPU numbers.\n" if cpu_fix_pending(r) else "\n"))
     r.sections.append("".join(out))
 
 
 # ─── Assembly ───────────────────────────────────────────────────────
+
+
+def cpu_fix_pending(r: Report) -> bool:
+    """True when the results come from a CUDA-Q release older than NVIDIA's qpp-cpu fix (#5993)."""
+    return r.cudaq_version is not None and r.cudaq_version <= LAST_VERSION_WITHOUT_CPU_FIX
+
+
+def _cpu_fix_note(r: Report) -> str:
+    """A sentence (with leading space) noting NVIDIA's later qpp-cpu fix, or '' for releases that include it."""
+    if not cpu_fix_pending(r):
+        return ""
+    version = ".".join(map(str, r.cudaq_version))
+    return (f" This was CUDA-Q {version}; NVIDIA has since rewritten qpp-cpu gate application on its main branch "
+            f"([#5993]({CPU_FIX_PR})), so expect a much faster CPU simulator in the next release.")
 
 
 def hardware_line(r: Report) -> str:
@@ -455,6 +476,7 @@ def hardware_line(r: Report) -> str:
             if match:
                 commit = re.search(r"\b([0-9a-f]{40})\b", raw)
                 version = match.group(1) + (f" (commit {commit.group(1)[:7]})" if commit else "")
+                r.cudaq_version = tuple(int(x) for x in match.group(1).split("."))
             cores = sysinfo.get("logical_cpus")
             return (f"**Hardware:** GPU {gpu_text}; CPU {sysinfo.get('cpu')} ({cores} logical cores); "
                     f"CUDA-Q {version}.\n")
