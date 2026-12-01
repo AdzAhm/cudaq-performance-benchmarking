@@ -4,7 +4,8 @@
 > https://github.com/NVIDIA/cuda-quantum/issues/new/choose. Each section below maps to one form field. No existing
 > issue covers this (searched "qpp-cpu slow", "qpp performance", "qpp apply", "qpp-cpu performance"; the only hit,
 > #4287, is an unrelated error message). Source lines were checked at the commit the measured `cudaq` 0.15.1 wheel
-> was built from (`aca5853`).
+> was built from (`aca5853`). The minimal script below was run as-is on Google Colab on 2026-12-01; its output is
+> included.
 
 ---
 
@@ -57,6 +58,17 @@ for n in (12, 14, 16, 18):
           f"{2 * state_bytes / per_gate / 1e9:5.2f} GB/s effective")
 ```
 
+Output on Google Colab (Intel Xeon @ 2.00 GHz, 2 vCPUs):
+
+```
+12 qubits:   1319.8 us/gate, 322.2 ns/amplitude,  0.10 GB/s effective
+14 qubits:   5678.2 us/gate, 346.6 ns/amplitude,  0.09 GB/s effective
+16 qubits:  25928.7 us/gate, 395.6 ns/amplitude,  0.08 GB/s effective
+18 qubits: 126317.4 us/gate, 481.9 ns/amplitude,  0.07 GB/s effective
+```
+
+The cost *per amplitude* grows in proportion to the number of qubits: 322.2/12, 346.6/14, 395.6/16 and 481.9/18 are all 25–27 ns, i.e. about 26·n ns per amplitude per gate. A streaming update would cost the same per amplitude at every size; a cost that scales with n is consistent with the O(n) multi-index arithmetic per amplitude described under Suggestions (point 4).
+
 Full measurements with the same method ([benchmark code](https://github.com/AdzAhm/cudaq-performance-benchmarking): `experiments/roofline.py`, `experiments/sampling_scaling.py`):
 
 **GitHub Actions runner** (Intel Xeon 6973P-C, 4 logical cores, NumPy copy bandwidth 29.3 GB/s):
@@ -100,8 +112,8 @@ Not a regression
 ### Environment
 
 - **CUDA-Q version**: 0.15.1 (pip wheel, built from aca5853)
-- **Python version**: 3.12
-- **Operating system**: Ubuntu (GitHub Actions ubuntu-latest), Intel Xeon 6973P-C, 4 logical cores; also Google Colab, Intel Xeon @ 2.00 GHz, 2 vCPUs
+- **Python version**: 3.13 (Google Colab) and 3.12 (GitHub Actions runner)
+- **Operating system**: Linux. Google Colab (Intel Xeon @ 2.00 GHz, 2 vCPUs) and GitHub Actions ubuntu-latest (Intel Xeon 6973P-C, 4 logical cores)
 
 ### Suggestions
 
