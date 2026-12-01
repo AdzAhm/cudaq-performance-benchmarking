@@ -7,13 +7,26 @@
 ![CI](https://github.com/AdzAhm/cudaq-performance-benchmarking/actions/workflows/ci.yml/badge.svg)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/AdzAhm/cudaq-performance-benchmarking/blob/main/notebooks/run_on_colab.ipynb)
 
-**[Research report →](docs/REPORT.md)**: float32 accuracy vs speed, roofline and gate fusion, tensor networks vs state vectors, and an investigation of CUDA-Q's CPU simulator.
-
 This suite measures how circuit-simulation latency scales with qubit count on a CPU simulator and on NVIDIA GPU simulators, using the **NVIDIA CUDA-Q** framework.
 
 > This is *quantum emulation*: the circuits run as simulations on classical hardware (x86 CPU or NVIDIA GPU), not on a physical QPU.
 
 An *n*-qubit state vector holds 2ⁿ complex amplitudes, so memory and work grow **exponentially** (O(2ⁿ)): each extra qubit doubles both. This suite finds where a multithreaded CPU simulator breaks down and how far a GPU pushes that limit. It records every number needed to reproduce a run.
+
+## Headline results (NVIDIA T4, Google Colab)
+
+Measured with the [research experiments](#research-experiments). The full write-up, with every number computed from the data, is in **[docs/REPORT.md](docs/REPORT.md)**.
+
+- **The GPU simulator is memory-bound.** With gate fusion limited to single qubits, CUDA-Q moves data at 233 GB/s: **100 % of the T4's measured copy bandwidth** (232 GB/s). Its default fusion lifts a hardware-efficient ansatz to an effective 734 GB/s (3.2× the copy bandwidth).
+- **A two-parameter model predicts GPU runtime.** Fitted only on HEA circuits, it predicts GHZ within 3 % at memory-bound sizes (≥ 64 MiB states). The QFT runs 2.4× faster than predicted because its controlled phases are diagonal gates.
+- **float32 costs almost nothing in accuracy and is 7× faster on a T4.** After 14,200 gates the infidelity is 1.6×10⁻¹¹. The visible error is a norm drift of 1.0×10⁻⁸ per gate, which cancels when probabilities are normalised. The 7× (not 2×) comes from the T4's weak float64 hardware.
+- **CUDA-Q's default gate fusion isn't always best.** `CUDAQ_FUSION_MAX_QUBITS=2` is 2.27× faster than the default for GHZ and 1.38× for QFT at 26 qubits.
+- **Tensor networks beat the state vector past its memory wall.** They win from 28 qubits on GHZ (2.1×) and HEA (3.6×) and reach 48 qubits. On the QFT the matrix-product-state backend is the *slowest* method, although the QFT barely entangles ([as proven by Chen, Stoudenmire & White](https://arxiv.org/abs/2210.08468)): its cost follows the long-range gates, not the entanglement.
+- **CUDA-Q's CPU simulator reaches only 0.4–1.5 % of memory bandwidth on Colab, and 1–3 % on a 4-core runner.** Every gate copies the whole state and does generic index arithmetic per amplitude. On the same Colab VM the T4 evolves a 20-qubit, 4-layer HEA **3,259× faster** (34 ms vs 110 s). A [report for NVIDIA](docs/upstream_issue_draft.md) is drafted.
+
+![float32 error decomposition](reports/experiments/precision_error_vs_gates.png)
+![GPU roofline and fusion](reports/experiments/roofline_bandwidth_gpu.png)
+![Simulation method crossover](reports/experiments/method_crossover.png)
 
 ---
 
@@ -65,9 +78,9 @@ State size per qubit count:
 
 ---
 
-## Results
+## Earlier benchmark run (legacy data)
 
-> **Read this first.** The committed results in `data/` came from an earlier version of this suite, run on an NVIDIA T4. That version never actually changed the GPU precision. It set an environment variable that CUDA-Q does not read, so **both** files ran the GPU at CUDA-Q's default **float32**, while `qpp-cpu` always runs float64. That is why `benchmark_results_float32.json` and `benchmark_results_float64.json` match to within noise for the GPU. The sweep also stopped at 18 qubits, where the state is only 4 MiB. Re-run the current version (see [Quick start](#quick-start)) to get a like-for-like comparison at sizes where the GPU is actually loaded.
+> **Read this first.** The `data/benchmark_results_*.json` files came from an earlier version of this suite, run on an NVIDIA T4. That version never actually changed the GPU precision. It set an environment variable that CUDA-Q does not read, so **both** files ran the GPU at CUDA-Q's default **float32**, while `qpp-cpu` always runs float64. That is why `benchmark_results_float32.json` and `benchmark_results_float64.json` match to within noise for the GPU. The sweep also stopped at 18 qubits, where the state is only 4 MiB. Re-run the current version (see [Quick start](#quick-start)) to get a like-for-like comparison at sizes where the GPU is actually loaded.
 
 These runs predate the QFT circuit and the multi-layer HEA, so they only cover GHZ and a one-layer HEA.
 
@@ -103,8 +116,8 @@ Four experiments that go past "the GPU is faster". Each one saves data and chart
 
 | Experiment | Question it answers | How |
 |---|---|---|
-| **Precision** (`experiments/precision_accuracy.py`) | How much accuracy does float32 cost as circuits get deeper, and what speed does it buy? | Evolves each circuit in float32 and float64 and compares the states (L2 error, infidelity) while sweeping depth up to thousands of gates. Fits error ∝ gatesᵅ: α ≈ 0.5 means random-walk rounding. |
-| **Roofline** (`experiments/roofline.py`) | How close does simulation get to the hardware's memory bandwidth? What does gate fusion buy? Can runtime be predicted? | Time per gate = slope of time vs gate count. Effective bandwidth = 2 × state ÷ time per gate, compared with the measured copy bandwidth. Sweeps `CUDAQ_FUSION_MAX_QUBITS`. A two-parameter model fitted on HEA predicts GHZ/QFT times it never saw. |
+| **Precision** (`experiments/precision_accuracy.py`) | How much accuracy does float32 cost as circuits get deeper, and what speed does it buy? | Evolves each circuit in float32 and float64 and compares the states while sweeping depth up to thousands of gates. Separates the error into a norm drift (a harmless rescaling) and infidelity (what changes results), and fits how each grows with gate count. |
+| **Roofline** (`experiments/roofline.py`) | How close does simulation get to the hardware's memory bandwidth? What does gate fusion buy? Can runtime be predicted? | Time per gate = slope of time vs gate count. Effective bandwidth = 2 × state ÷ time per gate, compared with the measured copy bandwidth. Sweeps `CUDAQ_FUSION_MAX_QUBITS` from 1 to 6 (CUDA-Q rejects 0). A two-parameter model fitted on HEA predicts GHZ/QFT times it never saw, judged at memory-bound sizes. |
 | **Method crossover** (`experiments/method_crossover.py`) | When do tensor networks beat the state vector, and why? | Runs `nvidia`, `tensornet` and `tensornet-mps` up to 128 qubits, and measures each output's half-chain entanglement entropy to explain who wins. |
 | **Sampling** (`experiments/sampling_scaling.py`) | Where does a `sample()` call spend its time? | Times shots from 1 to 100,000 against evolution alone. If the per-shot cost doubles with each qubit, sampling re-scans the state. |
 
@@ -113,6 +126,7 @@ Run them on a Colab GPU with [`notebooks/run_experiments_on_colab.ipynb`](https:
 ```bash
 python experiments/run_experiments.py --quick   # a few minutes
 python experiments/run_experiments.py           # about an hour on a T4, then docs/REPORT.md
+python experiments/make_report.py --replot       # redraw charts and rewrite the report from saved results
 ```
 
 **CPU simulator investigation.** The roofline and sampling experiments also run on `qpp-cpu`; a GitHub Actions workflow (`experiments.yml`) does this on every change to `experiments/`. They test a source-level finding about CUDA-Q's CPU backend:
@@ -120,7 +134,7 @@ python experiments/run_experiments.py           # about an hour on a T4, then do
 - it then computes each amplitude through generic qudit multi-index conversions;
 - in the no-control path it computes each amplitude's coefficient twice.
 
-[docs/upstream_issue_draft.md](docs/upstream_issue_draft.md) is a ready-to-file report for NVIDIA/cuda-quantum, built from those measurements.
+[docs/upstream_issue_draft.md](docs/upstream_issue_draft.md) is a ready-to-file report for NVIDIA/cuda-quantum, built from those measurements (1–3 % of memory bandwidth on a 4-core GitHub runner, 0.4–1.5 % on Colab's 2 vCPUs).
 
 ---
 

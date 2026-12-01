@@ -59,6 +59,8 @@ PRESETS = {
             "shots": [1, 10, 100, 1000, 10000, 100000], "trials": 3, "hea_layers": 1},
 }
 QUICK = {"qubits": [4, 6], "shots": [1, 100, 1000], "trials": 1}
+# Fits with R^2 below this are noise: the evolution varies more than sampling costs.
+RELIABLE_R2 = 0.8
 
 
 def run(cq: Any, kernels: dict[str, Any], targets: list[str], circuit: str, qubits: list[int], shots: list[int],
@@ -87,29 +89,60 @@ def run(cq: Any, kernels: dict[str, Any], targets: list[str], circuit: str, qubi
 
 
 def analyze(result: dict[str, Any]) -> dict[str, Any]:
+    """Per (target, size): t(shots) = fixed + per_shot * shots, with a reliability flag.
+
+    When the evolution's run-to-run noise exceeds the whole sampling cost (slow CPU
+    runs), the fit is meaningless; such points are flagged and left out of the
+    growth estimate.
+    """
     fits: dict[str, dict[str, Any]] = {}
     for row in result.get("records", []):
         counts = sorted(int(c) for c in row["sample"])
         if len(counts) < 2:
             continue
         slope, intercept, r2 = fit_line(counts, [row["sample"][str(c)] for c in counts])
-        at_1000 = row["sample"].get("1000")
+        reliable = slope > 0 and r2 >= RELIABLE_R2
+        per_shot, fixed = max(slope, 0.0), max(intercept, 0.0)
+        largest = counts[-1]
         fits.setdefault(row["target"], {})[str(row["qubits"])] = {
-            "per_shot_us": max(slope, 0.0) * 1e6,
-            "fixed_ms": intercept * 1e3,
+            "per_shot_us": per_shot * 1e6,
+            "fixed_ms": fixed * 1e3,
             "evolution_ms": row["evolution"] * 1e3,
             "r2": r2,
-            "sampling_share_at_1000": (max(at_1000 - row["evolution"], 0.0) / at_1000) if at_1000 else None,
+            "reliable": reliable,
+            "max_shots": largest,
+            "sampling_ms_at_max": per_shot * largest * 1e3,
+            # Shots at which drawing them costs as much as running the circuit once.
+            "break_even_shots": fixed / per_shot if reliable and per_shot > 0 else None,
+            "sampling_share_at_1000": per_shot * 1000 / (fixed + per_shot * 1000) if reliable else None,
         }
-    summary: dict[str, Any] = {"fits": fits, "per_shot_growth": {}}
+    summary: dict[str, Any] = {"fits": fits, "per_shot_growth": {}, "speedup": None}
     for target, per_n in fits.items():
-        pts = [(int(n), v["per_shot_us"]) for n, v in per_n.items() if v["per_shot_us"] > 0]
-        if len({n for n, _ in pts}) >= 2:
-            # Slope of log2(per-shot cost) vs n: ~1 means cost doubles per qubit (O(2^n) per shot),
-            # ~0 means it barely depends on size (O(log 2^n) per shot, as the source suggests).
+        pts = sorted((int(n), v["per_shot_us"]) for n, v in per_n.items() if v["reliable"])
+        if len(pts) >= 2:
+            # Slope of log2(per-shot cost) vs n: ~1 means cost doubles per qubit (O(2^n) work per shot),
+            # ~0 means it barely depends on size (O(log 2^n) per shot).
             slope, _, _ = fit_line([n for n, _ in pts], [math.log2(c) for _, c in pts])
-            summary["per_shot_growth"][target] = {"log2_slope_per_qubit": slope}
+            summary["per_shot_growth"][target] = {"log2_slope_per_qubit": slope, "from_qubits": pts[0][0],
+                                                  "to_qubits": pts[-1][0], "factor": pts[-1][1] / pts[0][1]}
+    # Same circuit, same size on CPU and GPU: the evolution-time ratio at the largest common size.
+    cpu = {r["qubits"]: r["evolution"] for r in result.get("records", []) if r["target"] == "qpp-cpu"}
+    gpu = {r["qubits"]: r["evolution"] for r in result.get("records", []) if r["target"] == "nvidia"}
+    common = sorted(set(cpu) & set(gpu))
+    if common:
+        n = common[-1]
+        summary["speedup"] = {"qubits": n, "cpu_seconds": cpu[n], "gpu_seconds": gpu[n], "ratio": cpu[n] / gpu[n]}
     return summary
+
+
+def growth_verdict(slope: float) -> str:
+    """Plain-language reading of the per-shot growth slope (log2 cost per added qubit)."""
+    if slope < 0.15:
+        return "barely grows with size, as one probability pass plus a binary search per shot predicts"
+    if slope < 0.8:
+        return (f"grows sub-linearly, roughly as N^{slope:.2f} for N = 2ⁿ amplitudes: far slower than the "
+                "state, so shots are not re-scanning it, but faster than a pure binary search")
+    return "grows about as fast as the state itself: O(N) work per shot"
 
 
 def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR) -> list[Path]:
@@ -137,10 +170,12 @@ def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR) -> list[Path]:
     written.append(save_figure(fig, fig_dir / "sampling_vs_shots.png"))
 
     fits = analyze(result)["fits"]
-    if any(len(v) >= 2 for v in fits.values()):
+    if any(sum(f["reliable"] for f in v.values()) >= 2 for v in fits.values()):
         fig, ax = plt.subplots(figsize=(8, 5))
         for i, (target, per_n) in enumerate(sorted(fits.items())):
-            ns = sorted(int(n) for n in per_n)
+            ns = sorted(int(n) for n in per_n if per_n[n]["reliable"])
+            if not ns:
+                continue
             ax.plot(ns, [per_n[str(n)]["per_shot_us"] for n in ns], marker="o", color=color_for(target, i),
                     label=target)
         ax.set_yscale("log")
