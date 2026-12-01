@@ -58,6 +58,7 @@ PRESETS = {
 }
 QUICK = {"qubits": [4, 6], "layers": [1, 2, 4], "trials": 1}
 ERROR_THRESHOLDS = (1e-6, 1e-5, 1e-4)
+INFIDELITY_THRESHOLDS = (1e-9, 1e-6)
 
 
 def run(
@@ -114,6 +115,7 @@ def run(
 
 
 def analyze(result: dict[str, Any]) -> dict[str, Any]:
+    """Split the float32 error into norm drift (a uniform rescaling) and infidelity (what changes results)."""
     records = result.get("records", [])
     precisions = result.get("precisions", {})
     same_precision = precisions.get("low_actual") == precisions.get("high_actual")
@@ -123,16 +125,32 @@ def analyze(result: dict[str, Any]) -> dict[str, Any]:
     if with_error:
         summary["max_l2_error"] = max(r["l2_error"] for r in with_error)
         summary["max_infidelity"] = max(r["infidelity"] for r in with_error)
+        deepest = max(with_error, key=lambda r: r["gates"])
+        summary["deepest"] = {k: deepest.get(k) for k in
+                              ("circuit", "qubits", "layers", "gates", "l2_error", "infidelity", "norm_deviation")}
 
-    hea = [r for r in with_error if r["circuit"] == "hea"]
-    fit = fit_power_law([r["gates"] for r in hea], [r["l2_error"] for r in hea]) if hea else None
-    if fit and not same_precision:
-        exponent, prefactor, r2 = fit
-        summary["error_fit"] = {"exponent": exponent, "prefactor": prefactor, "r2": r2}
-        summary["gates_until"] = {
-            f"{eps:.0e}": (eps / prefactor) ** (1 / exponent) if exponent > 0 else math.inf
-            for eps in ERROR_THRESHOLDS
-        }
+    hea = [r for r in with_error if r["circuit"] == "hea" and r["gates"] > 0]
+    if hea and not same_precision:
+        gates = [r["gates"] for r in hea]
+        fits = {key: fit_power_law(gates, [r.get(key, 0.0) for r in hea])
+                for key in ("l2_error", "norm_deviation", "infidelity")}
+        for key, fit in fits.items():
+            if fit:
+                summary[f"{key}_fit"] = {"exponent": fit[0], "prefactor": fit[1], "r2": fit[2]}
+        if fits["l2_error"]:
+            summary["error_fit"] = summary["l2_error_fit"]  # name kept for older callers
+            exponent, prefactor, _ = fits["l2_error"]
+            summary["gates_until"] = {f"{eps:.0e}": _extrapolate(eps, prefactor, exponent) for eps in ERROR_THRESHOLDS}
+        positive = [r for r in hea if r["l2_error"] > 0 and r.get("norm_deviation") is not None]
+        if positive:
+            # norm_deviation ~ l2_error means the float32 state is the float64 state, rescaled.
+            summary["norm_share"] = statistics.median(r["norm_deviation"] / r["l2_error"] for r in positive)
+            summary["norm_drift_per_gate"] = statistics.median(r["norm_deviation"] / r["gates"] for r in positive)
+        if fits["infidelity"]:  # a flat or shrinking fit extrapolates to "never" (inf)
+            exponent, prefactor, _ = fits["infidelity"]
+            summary["infidelity_gates_until"] = {
+                f"{eps:.0e}": _extrapolate(eps, prefactor, exponent) for eps in INFIDELITY_THRESHOLDS
+            }
 
     speed: dict[str, Any] = {}
     for circuit in sorted({r["circuit"] for r in records}):
@@ -147,6 +165,14 @@ def analyze(result: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def _extrapolate(target: float, prefactor: float, exponent: float) -> float:
+    """Gate count at which prefactor * gates**exponent reaches target (inf if it never does in range)."""
+    if exponent <= 0.05 or prefactor <= 0:
+        return math.inf
+    log_gates = math.log10(target / prefactor) / exponent
+    return math.inf if log_gates > 300 else 10**log_gates
+
+
 def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR) -> list[Path]:
     plt = pyplot()
     records = result.get("records", [])
@@ -155,30 +181,50 @@ def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR) -> list[Path]:
 
     with_error = [r for r in records if r.get("l2_error")]
     if with_error:
-        fig, ax = plt.subplots(figsize=(9, 5.5))
+        fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5.2))
         sizes = sorted({r["qubits"] for r in with_error})
         cmap = plt.get_cmap("viridis")
         for i, n in enumerate(sizes):
             color = cmap(i / max(1, len(sizes) - 1))
-            for circuit, marker in (("hea", "o"), ("qft", "^")):
-                rows = sorted((r for r in with_error if r["qubits"] == n and r["circuit"] == circuit),
-                              key=lambda r: r["gates"])
-                if rows:
-                    ax.plot([r["gates"] for r in rows], [r["l2_error"] for r in rows], marker=marker,
-                            color=color, ls="-" if circuit == "hea" else "none",
-                            label=f"{circuit.upper()} {n} qubits")
-        fit = summary.get("error_fit")
-        if fit:
-            xs = sorted({r["gates"] for r in with_error})
-            ax.plot(xs, [fit["prefactor"] * x ** fit["exponent"] for x in xs], "k--", lw=1,
-                    label=f"fit: error ∝ gates^{fit['exponent']:.2f}")
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-        ax.set_xlabel("Gates in the circuit")
-        ax.set_ylabel("‖ψ₃₂ − ψ₆₄‖ (L2 error of the float32 state)")
-        ax.set_title("How float32 rounding error grows with circuit size")
-        ax.grid(True, which="both", ls="--", alpha=0.4)
-        ax.legend(fontsize=7, ncol=2)
+            rows = sorted((r for r in with_error if r["qubits"] == n and r["circuit"] == "hea"),
+                          key=lambda r: r["gates"])
+            if not rows:
+                continue
+            gates = [r["gates"] for r in rows]
+            left.plot(gates, [r["l2_error"] for r in rows], "o-", color=color, label=f"HEA, {n} qubits")
+            drift = [(r["gates"], r["norm_deviation"]) for r in rows if r.get("norm_deviation")]
+            if drift:
+                left.plot(*zip(*drift, strict=True), "x", color="k", ms=5)
+            infid = [(r["gates"], r["infidelity"]) for r in rows if r.get("infidelity", 0) > 0]
+            if infid:
+                right.plot(*zip(*infid, strict=True), "o-", color=color, label=f"HEA, {n} qubits")
+        qft = sorted((r for r in with_error if r["circuit"] == "qft"), key=lambda r: r["gates"])
+        if qft:
+            left.plot([r["gates"] for r in qft], [r["l2_error"] for r in qft], "^", color="tab:red", label="QFT")
+            q_inf = [(r["gates"], r["infidelity"]) for r in qft if r.get("infidelity", 0) > 0]
+            if q_inf:
+                right.plot(*zip(*q_inf, strict=True), "^", color="tab:red", label="QFT")
+        left.plot([], [], "x", color="k", label="norm drift |‖ψ₃₂‖ − 1|")
+        xs = sorted({r["gates"] for r in with_error})
+        drift_fit, inf_fit = summary.get("norm_deviation_fit"), summary.get("infidelity_fit")
+        if drift_fit and summary.get("norm_drift_per_gate"):
+            left.plot(xs, [drift_fit["prefactor"] * x ** drift_fit["exponent"] for x in xs], "k--", lw=1,
+                      label=f"≈ {summary['norm_drift_per_gate']:.1e} × gates")
+        if inf_fit:
+            right.plot(xs, [inf_fit["prefactor"] * x ** inf_fit["exponent"] for x in xs], "k--", lw=1,
+                       label=f"fit: ∝ gates^{inf_fit['exponent']:.2f}")
+        for ax in (left, right):
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.set_xlabel("Gates in the circuit")
+            ax.grid(True, which="both", ls="--", alpha=0.4)
+            ax.legend(fontsize=7)
+        left.set_ylabel("‖ψ₃₂ − ψ₆₄‖ (L2 error)")
+        left.set_title("Visible error = norm drift\n(linear in gates; cancels when results are normalised)",
+                       fontsize=10)
+        right.set_ylabel("1 − |⟨ψ₆₄|ψ₃₂⟩|² (infidelity)")
+        right.set_title("Error that changes results: infidelity\n(tiny, random-walk-like growth)", fontsize=10)
+        fig.suptitle("Where float32 rounding error goes")
         written.append(save_figure(fig, fig_dir / "precision_error_vs_gates.png"))
 
     timed = [r for r in records if r.get("speedup")]
@@ -197,6 +243,7 @@ def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR) -> list[Path]:
             rows.sort(key=lambda r: r["qubits"])
             ax.plot([r["qubits"] for r in rows], [r["speedup"] for r in rows], marker=marker, label=label)
         ax.axhline(1.0, color="gray", ls="--", lw=1)
+        ax.axhline(2.0, color="gray", ls=":", lw=1, label="2× = halved memory traffic only")
         ax.set_xlabel("Qubits")
         ax.set_ylabel("float64 time / float32 time (×)")
         ax.set_title("What float32 buys: evolution speedup over float64")

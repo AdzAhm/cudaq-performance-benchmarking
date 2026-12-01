@@ -102,15 +102,23 @@ def run(cq: Any, kernels: dict[str, Any], targets: list[str], circuits: list[str
 
 def analyze(result: dict[str, Any]) -> dict[str, Any]:
     results = result.get("results", {})
+    target_info = result.get("target_info", {})
     summary: dict[str, Any] = {"circuits": {}}
     sv = next((t for t in ("nvidia", "qpp-cpu") if t in result.get("targets", [])), None)
+    summary["state_vector"] = sv
     for circuit in result.get("circuits", []):
         per: dict[str, Any] = {}
         for target in result.get("targets", []):
-            data = results.get(f"{target}_{circuit}", {})
-            if data:
-                largest = max(int(q) for q in data)
-                per[target] = {"max_qubits": largest, "seconds_at_max": extract_value(data[str(largest)])}
+            key = f"{target}_{circuit}"
+            data = results.get(key, {})
+            if not data:
+                continue
+            largest = max(int(q) for q in data)
+            info = target_info.get(key) or {}
+            per[target] = {"max_qubits": largest, "seconds_at_max": extract_value(data[str(largest)]),
+                           "stop_reason": _stop_reason(info.get("stopped_early")),
+                           "stopped_early": info.get("stopped_early"),
+                           "growth_per_qubit": _growth_per_qubit(data), "largest_jump": _largest_jump(data)}
         crossovers = {}
         if sv and f"{sv}_{circuit}" in results:
             sv_data = results[f"{sv}_{circuit}"]
@@ -120,8 +128,11 @@ def analyze(result: dict[str, Any]) -> dict[str, Any]:
                     continue
                 common = sorted({int(q) for q in sv_data} & {int(q) for q in other})
                 faster = [q for q in common if extract_value(other[str(q)]) < extract_value(sv_data[str(q)])]
+                first = faster[0] if faster else None
                 crossovers[target] = {
-                    "faster_from_qubits": faster[0] if faster else None,
+                    "faster_from_qubits": first,
+                    "speedup_there": (extract_value(sv_data[str(first)]) / extract_value(other[str(first)])
+                                      if first is not None else None),
                     "beyond_state_vector": max(int(q) for q in other) > max(int(q) for q in sv_data),
                 }
         entropy = result.get("entanglement", {}).get(circuit, {})
@@ -132,6 +143,36 @@ def analyze(result: dict[str, Any]) -> dict[str, Any]:
             per_entropy = None
         summary["circuits"][circuit] = {"methods": per, "crossovers": crossovers, "entropy": per_entropy}
     return summary
+
+
+def _stop_reason(text: str | None) -> str:
+    if not text:
+        return "end of sweep"
+    if "needs" in text:
+        return "memory"
+    if "time budget" in text:
+        return "time budget"
+    return "error"
+
+
+def _growth_per_qubit(data: dict[str, Any]) -> float | None:
+    """Average factor by which run time grows per added qubit, first to last point."""
+    qs = sorted(int(q) for q in data)
+    if len(qs) < 2:
+        return None
+    first, last = extract_value(data[str(qs[0])]), extract_value(data[str(qs[-1])])
+    return (last / first) ** (1 / (qs[-1] - qs[0])) if first > 0 else None
+
+
+def _largest_jump(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The biggest time ratio between consecutive sweep points."""
+    qs = sorted(int(q) for q in data)
+    best = None
+    for a, b in zip(qs, qs[1:], strict=False):
+        ta, tb = extract_value(data[str(a)]), extract_value(data[str(b)])
+        if ta > 0 and (best is None or tb / ta > best["ratio"]):
+            best = {"from_qubits": a, "to_qubits": b, "from_seconds": ta, "to_seconds": tb, "ratio": tb / ta}
+    return best
 
 
 def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR) -> list[Path]:

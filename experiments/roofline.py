@@ -75,14 +75,18 @@ NAME = "roofline"
 MARKER = "ROOFLINE_JSON:"
 FUSION_ENV = "CUDAQ_FUSION_MAX_QUBITS"
 PRESETS = {
+    # CUDAQ_FUSION_MAX_QUBITS must be a positive integer (CUDA-Q 0.15 rejects 0), so the
+    # least fusion possible is 1: consecutive single-qubit gates on the same qubit merge.
     "gpu": {"target": "nvidia", "precision": "float64", "qubits": [16, 18, 20, 22, 24, 26],
             "layers": [1, 2, 4, 8], "validate": ["ghz", "qft"],
-            "fusion_levels": ["auto", "0", "1", "2", "3", "4", "5", "6"], "trials": 3, "time_budget_s": 60.0},
+            "fusion_levels": ["auto", "1", "2", "3", "4", "5", "6"], "trials": 3, "time_budget_s": 60.0},
     "cpu": {"target": "qpp-cpu", "precision": "float64", "qubits": [8, 10, 12, 14, 16],
             "layers": [1, 2, 3], "validate": ["ghz", "qft"], "fusion_levels": ["auto"],
             "trials": 3, "time_budget_s": 20.0},
 }
 QUICK = {"qubits": [4, 6], "layers": [1, 2], "trials": 1}
+# States at least this big are past caches and launch overheads: the model's regime.
+MEMORY_BOUND_BYTES = 64 * 1024**2
 
 
 # ─── Measurement (runs inside a worker process) ─────────────────────
@@ -249,6 +253,7 @@ def analyze(result: dict[str, Any]) -> dict[str, Any]:
         if "error" in level:
             summary["levels"][name] = {"error": level["error"]}
             continue
+        precision = level.get("precision", "float64")
         fits = gate_fits(level)
         predictions = predict(level, fits)
         info: dict[str, Any] = {"fits": {str(k): v for k, v in sorted(fits.items())},
@@ -257,18 +262,41 @@ def analyze(result: dict[str, Any]) -> dict[str, Any]:
             largest = max(fits)
             info["largest_qubits"] = largest
             info["bandwidth_gbs"] = fits[largest]["bandwidth_gbs"]
+            info["ns_per_amplitude"] = fits[largest]["seconds_per_gate"] / 2**largest * 1e9
             if peak:
                 info["fraction_of_peak"] = fits[largest]["bandwidth_gbs"] / peak
+            if name == "1":
+                # With single-qubit fusion only, an HEA layer's 3n-1 gates need n full passes (RX.RZ fused
+                # per qubit) plus n-1 half passes (a CNOT moves only the amplitudes whose control is 1).
+                n = largest
+                info["traffic_gbs"] = fits[n]["bandwidth_gbs"] * (1.5 * n - 0.5) / (3 * n - 1)
+                if peak:
+                    info["traffic_fraction"] = info["traffic_gbs"] / peak
         if predictions:
             info["predictions"] = predictions
             info["mape"] = statistics.mean(p["error"] for p in predictions)
-            info["mape_by_circuit"] = {
-                c: statistics.mean(p["error"] for p in predictions if p["circuit"] == c)
-                for c in sorted({p["circuit"] for p in predictions})
-            }
+            info["mape_by_circuit"] = _mean_by_circuit(predictions, "error")
+            # Small states are dominated by launch/JIT overheads; judge the model where it applies.
+            large = [p for p in predictions if state_memory_bytes(p["qubits"], precision) >= MEMORY_BOUND_BYTES]
+            if large:
+                info["large_from_qubits"] = min(p["qubits"] for p in large)
+                info["mape_large"] = statistics.mean(p["error"] for p in large)
+                info["mape_large_by_circuit"] = _mean_by_circuit(large, "error")
+                for p in large:  # how expensive this circuit's gates are, relative to HEA gates
+                    fit = fits[p["qubits"]]
+                    p["relative_gate_cost"] = (p["measured"] - fit["fixed_seconds"]) / (
+                        p["gates"] * fit["seconds_per_gate"])
+                info["relative_gate_cost"] = {
+                    c: statistics.median(p["relative_gate_cost"] for p in large if p["circuit"] == c)
+                    for c in sorted({p["circuit"] for p in large})
+                }
         summary["levels"][name] = info
     summary["fusion"] = fusion_summary(result)
     return summary
+
+
+def _mean_by_circuit(rows: list[dict[str, Any]], key: str) -> dict[str, float]:
+    return {c: statistics.mean(p[key] for p in rows if p["circuit"] == c) for c in sorted({p["circuit"] for p in rows})}
 
 
 def fusion_summary(result: dict[str, Any]) -> dict[str, Any]:
@@ -296,6 +324,17 @@ def fusion_summary(result: dict[str, Any]) -> dict[str, Any]:
         if "0" in times:
             entry["gain_vs_no_fusion"] = times["0"] / times[best]
         out[label] = entry
+    # Which explicit width the default behaves like: the one whose times track "auto" most closely.
+    entries = [e for k, e in out.items() if k != "qubits" and "auto" in e["times"]]
+    explicit = sorted({lvl for e in entries for lvl in e["times"]} - {"auto"})
+    deviations = {
+        lvl: max(abs(e["times"][lvl] / e["times"]["auto"] - 1) for e in entries)
+        for lvl in explicit if all(lvl in e["times"] for e in entries)
+    }
+    if deviations:
+        closest = min(deviations, key=deviations.get)
+        if deviations[closest] <= 0.05:
+            out["default_like"] = closest
     return out
 
 
@@ -315,7 +354,8 @@ def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR, suffix: str = "") -> l
         fits = info.get("fits") or {}
         if fits:
             ns = sorted(int(k) for k in fits)
-            label = "fusion: auto" if name == "auto" else ("fusion off" if name == "0" else f"fusion ≤ {name} qubits")
+            label = {"auto": "fusion: CUDA-Q default", "1": "fusion: 1 qubit (rotations only)"}.get(
+                name, f"fusion ≤ {name} qubits")
             ax.plot(ns, [fits[str(n)]["bandwidth_gbs"] for n in ns], marker="o", label=label)
             plotted = True
     if plotted:
@@ -332,7 +372,7 @@ def plot(result: dict[str, Any], fig_dir: Path = FIG_DIR, suffix: str = "") -> l
         plt.close(fig)
 
     fusion = summary.get("fusion") or {}
-    circuits = [k for k in fusion if k != "qubits"]
+    circuits = [k for k in fusion if k not in ("qubits", "default_like")]
     if circuits:
         fig, ax = plt.subplots(figsize=(9, 5))
         levels = list(fusion[circuits[0]]["times"])

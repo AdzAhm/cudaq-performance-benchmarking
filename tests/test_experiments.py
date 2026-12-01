@@ -9,6 +9,7 @@ exact bandwidth, so the fitted bandwidth must come back out).
 import json
 import math
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -278,10 +279,134 @@ class TestReport:
         report = make_report.build(data, tmp_path / "figs", tmp_path / "docs" / "REPORT.md").read_text("utf-8")
         assert "float32 is 1.9× faster" in report
         assert "gates^0.50" in report
-        assert "94% of the reference" in report  # 300 / 320
+        assert "| 0.94× |" in report  # 300 / 320 GB/s, in the bandwidth table
         assert "CUDAQ_FUSION_MAX_QUBITS=5" in report
         assert "qpp-cpu applies gates at only 0.20 GB/s, 2.0%" in report
         assert "Tesla T4" in report
+        assert "## Limitations" in report
+
+
+def _hea_record(n, layers, drift_per_gate=1e-8, infid_prefactor=1e-15, speedup=7.0):
+    gates = layers * (3 * n - 1)
+    drift = drift_per_gate * gates
+    return {"circuit": "hea", "qubits": n, "layers": layers, "gates": gates, "l2_error": drift * 1.005,
+            "norm_deviation": drift, "infidelity": infid_prefactor * gates, "speedup": speedup,
+            "time_low": 1.0, "time_high": speedup}
+
+
+class TestPrecisionDecomposition:
+    def test_norm_drift_and_infidelity_are_separated(self):
+        records = [_hea_record(n, layer) for n in (12, 20) for layer in (1, 10, 100)]
+        s = precision_accuracy.analyze({"records": records, "precisions": {"low_actual": "float32",
+                                                                           "high_actual": "float64"}})
+        assert s["norm_share"] == pytest.approx(1 / 1.005)
+        assert s["norm_drift_per_gate"] == pytest.approx(1e-8)
+        assert s["infidelity_fit"]["exponent"] == pytest.approx(1.0)
+        assert s["infidelity_gates_until"]["1e-06"] == pytest.approx(1e9, rel=1e-6)
+        assert s["deepest"]["gates"] == 100 * 59
+
+    def test_flat_infidelity_does_not_overflow(self):
+        records = [{**_hea_record(12, layer), "infidelity": 1e-14} for layer in (1, 10, 100)]
+        s = precision_accuracy.analyze({"records": records, "precisions": {"low_actual": "float32",
+                                                                           "high_actual": "float64"}})
+        assert s["infidelity_gates_until"]["1e-06"] == math.inf
+
+    def test_report_explains_drift(self, tmp_path):
+        data = tmp_path / "data"
+        data.mkdir()
+        _write(data / "precision_accuracy.json", {"records": [_hea_record(24, layer) for layer in (1, 10, 100)],
+                                                  "precisions": {"low_actual": "float32", "high_actual": "float64"},
+                                                  "system": {"gpus": [{"name": "Tesla T4"}]}})
+        report = make_report.build(data, tmp_path / "f", tmp_path / "R.md").read_text("utf-8")
+        assert "1.0×10⁻⁸ per gate" in report
+        assert "1/32 of its float32 peak" in report  # T4-specific explanation of a > 2.5x speedup
+
+
+class TestRooflineExtensions:
+    def test_gpu_preset_has_no_invalid_fusion_level(self):
+        assert "0" not in roofline.PRESETS["gpu"]["fusion_levels"]
+
+    def test_traffic_corrected_bandwidth_for_single_qubit_fusion(self):
+        result = {"target": "nvidia", "peak_bandwidth": {"gbs": 232.0, "source": "test"},
+                  "levels": {"auto": _synthetic_level(734.0, qubits=(22, 24, 26)),
+                             "1": _synthetic_level(466.0, qubits=(22, 24, 26))}}
+        one = roofline.analyze(result)["levels"]["1"]
+        assert one["traffic_gbs"] == pytest.approx(466.0 * (1.5 * 26 - 0.5) / (3 * 26 - 1))
+        assert one["traffic_fraction"] == pytest.approx(one["traffic_gbs"] / 232.0)
+
+    def test_model_judged_at_memory_bound_sizes(self):
+        level = _synthetic_level(300.0, qubits=(16, 18, 20, 22, 24))
+        level["validation"]["qft"] = {n: t * 0.5 for n, t in level["validation"]["qft"].items()}  # cheap gates
+        info = roofline.analyze({"levels": {"auto": level}})["levels"]["auto"]
+        assert info["large_from_qubits"] == 22
+        assert info["relative_gate_cost"]["ghz"] == pytest.approx(1.0, rel=1e-6)
+        assert info["relative_gate_cost"]["qft"] < 0.6
+        assert info["mape_large_by_circuit"]["ghz"] < 1e-6
+
+    def test_default_like_detects_matching_width(self):
+        result = {"levels": {"auto": _synthetic_level(300.0), "3": _synthetic_level(200.0),
+                             "4": _synthetic_level(301.0)}}
+        assert roofline.fusion_summary(result)["default_like"] == "4"
+
+
+class TestSamplingExtensions:
+    def test_noisy_fits_are_flagged_and_excluded(self):
+        records = [
+            {"target": "qpp-cpu", "qubits": 12, "evolution": 0.15,
+             "sample": {"1": 0.150, "1000": 0.151, "100000": 0.258}},
+            {"target": "qpp-cpu", "qubits": 20, "evolution": 110.0,  # noise >> sampling cost
+             "sample": {"1": 112.0, "1000": 109.0, "100000": 111.0}},
+            {"target": "nvidia", "qubits": 20, "evolution": 0.03,
+             "sample": {"1": 0.025, "1000": 0.026, "100000": 0.14}},
+        ]
+        s = sampling_scaling.analyze({"records": records})
+        assert s["fits"]["qpp-cpu"]["12"]["reliable"]
+        assert not s["fits"]["qpp-cpu"]["20"]["reliable"]
+        assert s["fits"]["qpp-cpu"]["20"]["break_even_shots"] is None
+        assert s["fits"]["nvidia"]["20"]["break_even_shots"] == pytest.approx(0.025 / 1.15e-6, rel=0.05)
+        assert s["speedup"]["ratio"] == pytest.approx(110.0 / 0.03)
+
+    @pytest.mark.parametrize(("slope", "phrase"), [(0.05, "barely grows"), (0.5, "sub-linearly"),
+                                                   (1.0, "as fast as the state")])
+    def test_growth_verdict(self, slope, phrase):
+        assert phrase in sampling_scaling.growth_verdict(slope)
+
+
+class TestCrossoverExtensions:
+    def test_stop_reasons_jumps_and_growth(self):
+        sv = {str(n): _point(1e-3 * 4 ** (n / 4)) for n in (4, 8, 12, 16, 20, 24, 28)}
+        mps = {**{str(n): _point(0.5) for n in (4, 8, 16, 24, 28, 32, 40)}, "48": _point(36.0)}
+        result = {"targets": ["nvidia", "tensornet-mps"], "circuits": ["ghz"],
+                  "results": {"nvidia_ghz": sv, "tensornet-mps_ghz": mps},
+                  "target_info": {"nvidia_ghz": {"stopped_early": "32 qubits needs 64.0 GiB > limit 12.0 GiB"},
+                                  "tensornet-mps_ghz": {"stopped_early": "time budget: median 36.0s at 48"}}}
+        info = method_crossover.analyze(result)["circuits"]["ghz"]
+        assert info["methods"]["nvidia"]["stop_reason"] == "memory"
+        assert info["methods"]["tensornet-mps"]["stop_reason"] == "time budget"
+        jump = info["methods"]["tensornet-mps"]["largest_jump"]
+        assert (jump["from_qubits"], jump["to_qubits"]) == (40, 48) and jump["ratio"] == pytest.approx(72)
+        cross = info["crossovers"]["tensornet-mps"]
+        assert cross["faster_from_qubits"] == 24
+        assert cross["speedup_there"] == pytest.approx(4.096 / 0.5)
+
+
+REAL_DATA = Path(__file__).resolve().parent.parent / "data" / "experiments"
+
+
+@pytest.mark.skipif(not (REAL_DATA / "roofline_gpu.json").exists(), reason="no committed experiment results")
+def test_report_on_committed_colab_results(tmp_path):
+    """Pin the headline findings of the committed T4 run, so analysis changes can't silently alter them."""
+    report = make_report.build(REAL_DATA, tmp_path / "f", tmp_path / "REPORT.md").read_text("utf-8")
+    for statement in (
+        "100% of the GPU's measured copy bandwidth",  # memory-bound with single-qubit fusion
+        "1.0×10⁻⁸ per gate",                          # float32 norm drift
+        "2.27× faster for GHZ",                       # fusion width 2 vs default
+        "the default behaves like width 4",
+        "3,259×",                                     # same-VM CPU vs GPU
+        "QFT paradox",
+        "Tesla T4",
+    ):
+        assert statement in report, statement
 
 
 class TestRunner:
