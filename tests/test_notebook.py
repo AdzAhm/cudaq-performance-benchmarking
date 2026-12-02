@@ -83,3 +83,45 @@ def test_experiments_notebook_runs_known_experiments():
 
     only = _settings(_load("run_experiments_on_colab.ipynb"))["ONLY"].split()
     assert set(only) <= set(EXPERIMENTS)
+
+
+def _cell_containing(nb, needle):
+    for cell in nb["cells"]:
+        source = "".join(cell["source"])
+        if cell["cell_type"] == "code" and needle in source:
+            return source
+    raise AssertionError(f"no code cell contains {needle!r}")
+
+
+class _Done:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+@pytest.mark.parametrize(("name", "_script", "_calls"), CASES)
+def test_gpu_cell_stops_run_all_without_a_gpu(name, _script, _calls, monkeypatch):
+    """Regression: a failing '!nvidia-smi' did not stop Run all, so a CPU-only runtime ran for an hour."""
+    cell = _cell_containing(_load(name), 'shutil.which("nvidia-smi")')
+    import shutil
+    import subprocess
+
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    with pytest.raises(RuntimeError, match="No GPU is attached"):
+        exec(compile(cell, name, "exec"), {})
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Done(stdout="name, memory.total\nTesla T4, 15360 MiB\n"))
+    exec(compile(cell, name, "exec"), {})  # a GPU is present: no error
+
+
+@pytest.mark.parametrize(("name", "_script", "_calls"), CASES)
+def test_cudaq_check_cell_stops_when_nvidia_target_fails(name, _script, _calls, monkeypatch):
+    cell = _cell_containing(_load(name), "cudaq.set_target('nvidia', option='fp64')")
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Done(1, stderr="libnvidia-ml.so.1: cannot open"))
+    with pytest.raises(RuntimeError, match="CUDA-Q cannot use the GPU"):
+        exec(compile(cell, name, "exec"), {})
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Done(0, stdout="ok"))
+    exec(compile(cell, name, "exec"), {})

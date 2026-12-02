@@ -454,3 +454,23 @@ class TestCpuFixNote:
     def test_newer_release_does_not(self, tmp_path):
         report = self._report(tmp_path, "CUDA-Q Version 0.16.0")
         assert "pull/5993" not in report
+
+
+class TestExperimentsGpuCheck:
+    def test_gpu_profile_refuses_without_a_gpu(self, tmp_path, monkeypatch):
+        from experiments import run_experiments
+
+        monkeypatch.setattr(run_experiments, "query_gpus", lambda: [])
+        out = run_experiments.main(["--profile", "gpu", "--report", str(tmp_path / "R.md")])
+        assert out["done"] == [] and out["failed"][0][0] == "GPU check"
+        assert "--profile cpu" in out["failed"][0][1]
+        assert not (tmp_path / "R.md").exists()
+
+
+def test_missing_gpu_message():
+    from bench_core import missing_gpu_message
+
+    assert missing_gpu_message(["qpp-cpu", "density-matrix-cpu"], []) is None  # nothing needs a GPU
+    assert missing_gpu_message(["qpp-cpu", "nvidia"], [{"name": "T4"}]) is None  # a GPU is present
+    message = missing_gpu_message(["qpp-cpu", "nvidia-mqpu", "tensornet"], [])
+    assert "nvidia-mqpu, tensornet" in message and "T4 GPU" in message

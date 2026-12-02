@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hybrid_scaling_test  # noqa: E402 - imports cudaq
 import plot_results  # noqa: E402
+from bench_core import BenchmarkSettings, missing_gpu_message, query_gpus  # noqa: E402
 
 QUICK_ARGS = ["--min-qubits", "2", "--max-qubits", "8", "--num-trials", "2", "--shots", "100"]
 
@@ -76,11 +77,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-plots", action="store_true", help="Only collect data")
     parser.add_argument("--results-dir", default="data", help="Where result JSON files go (default: data)")
     parser.add_argument("--reports-dir", default="reports", help="Where charts go (default: reports)")
+    parser.add_argument(
+        "--allow-missing-gpu", action="store_true",
+        help="Run even if GPU targets are requested but no GPU is detected (they will be skipped)",
+    )
     return parser
+
+
+def gpu_check(args: argparse.Namespace) -> str | None:
+    """Refuse to start an hour of runs whose GPU targets can only be skipped."""
+    if args.allow_missing_gpu:
+        return None
+    targets = list(args.targets or hybrid_scaling_test.load_config(args.config).get("targets")
+                   or BenchmarkSettings().targets)
+    if not args.skip_noise:
+        targets += list(args.noise_targets)
+    return missing_gpu_message(targets, query_gpus())
 
 
 def main(argv: list[str] | None = None) -> dict:
     args = build_parser().parse_args(argv)
+    problem = gpu_check(args)
+    if problem:
+        print(f"\n[ERROR] {problem}", flush=True)
+        return {"outputs": [], "charts": [], "failures": [("GPU check", problem)]}
     outputs, failures = [], []
 
     for label, run_args in build_runs(args):
