@@ -160,6 +160,8 @@ Open [`notebooks/run_on_colab.ipynb`](https://colab.research.google.com/github/A
 
 Unzip it into your clone so it overwrites `data/` and `reports/`, then commit.
 
+If no GPU is attached, both notebooks stop at their first cell with instructions, rather than spending an hour on CPU-only runs. If Colab has no GPU to give you (free-tier limits), try again later. `run_all.py` and `run_experiments.py` likewise refuse to start GPU targets on a machine without a GPU, unless you pass `--allow-missing-gpu`.
+
 Colab VMs have only 2 CPU cores, so the CPU baseline is slower there than on a desktop CPU, and speedups look larger. The core count is saved in every result file.
 
 ### Local

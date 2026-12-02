@@ -416,6 +416,21 @@ def query_gpus() -> list[dict[str, Any]]:
     return gpus
 
 
+def missing_gpu_message(targets: list[str], gpus: list[dict[str, Any]]) -> str | None:
+    """Why the requested GPU targets cannot run here, or ``None`` if they can (or none need a GPU).
+
+    Long runs check this up front: otherwise every GPU target is skipped one by one and
+    an hour of CPU-only results comes back looking like a finished benchmark.
+    """
+    needs_gpu = sorted({spec.name for spec in (resolve_target(t, "float64") for t in targets) if spec.is_gpu})
+    if not needs_gpu or gpus:
+        return None
+    return ("No NVIDIA GPU detected (nvidia-smi is missing or reports none), but these targets need one: "
+            f"{', '.join(needs_gpu)}. On Google Colab choose Runtime -> Change runtime type -> T4 GPU -> Save and "
+            "run again. To benchmark the CPU only, pass --targets qpp-cpu (and --noise-targets density-matrix-cpu), "
+            "or --allow-missing-gpu to skip the GPU targets on purpose.")
+
+
 def collect_system_info(cudaq_version: str, gpus: list[dict[str, Any]]) -> dict[str, Any]:
     """Hardware/software context needed to reproduce a run. No hostname: results get committed publicly."""
     return {

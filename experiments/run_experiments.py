@@ -30,6 +30,8 @@ for _path in (ROOT, ROOT / "benchmarks"):  # works whether run as a script or im
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from bench_core import missing_gpu_message, query_gpus  # noqa: E402
+
 from experiments import make_report, method_crossover, precision_accuracy, roofline, sampling_scaling  # noqa: E402
 from experiments._common import DATA_DIR, FIG_DIR, REPORT_PATH  # noqa: E402
 
@@ -61,11 +63,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", default=str(DATA_DIR))
     parser.add_argument("--fig-dir", default=str(FIG_DIR))
     parser.add_argument("--report", default=str(REPORT_PATH))
+    parser.add_argument("--allow-missing-gpu", action="store_true",
+                        help="Run the GPU profile even if no GPU is detected (GPU parts will fail)")
     return parser
 
 
 def main(argv: list[str] | None = None) -> dict:
     args = build_parser().parse_args(argv)
+    if args.profile == "gpu" and not args.allow_missing_gpu:
+        problem = missing_gpu_message(["nvidia", "tensornet", "tensornet-mps"], query_gpus())
+        if problem:
+            problem = problem.replace("pass --targets qpp-cpu (and --noise-targets density-matrix-cpu)",
+                                      "use --profile cpu")
+            print(f"\n[ERROR] {problem}", flush=True)
+            return {"done": [], "failed": [("GPU check", problem)], "report": None}
 
     common = ["--data-dir", args.data_dir, "--fig-dir", args.fig_dir] + (["--quick"] if args.quick else [])
     done, failed = [], []
