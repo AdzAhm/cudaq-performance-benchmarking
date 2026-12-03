@@ -17,6 +17,7 @@ An *n*-qubit state vector holds 2ⁿ complex amplitudes, so memory and work grow
 
 Measured with the [research experiments](#research-experiments). The full write-up, with every number computed from the data, is in **[docs/REPORT.md](docs/REPORT.md)**.
 
+- **The GPU is faster at every size and reaches 28 qubits.** It is up to 4,370× faster than CUDA-Q 0.15.1's CPU simulator (HEA, 18 qubits), and runs 28-qubit circuits in 1.32 s–4.44 s on a free T4 ([benchmark results](#benchmark-results-nvidia-t4-google-colab)).
 - **The GPU simulator is memory-bound.** With gate fusion limited to single qubits, CUDA-Q moves data at 233 GB/s: **100 % of the T4's measured copy bandwidth** (232 GB/s). Its default fusion lifts a hardware-efficient ansatz to an effective 734 GB/s (3.2× the copy bandwidth).
 - **A two-parameter model predicts GPU runtime.** Fitted only on HEA circuits, it predicts GHZ within 3 % at memory-bound sizes (≥ 64 MiB states). The QFT runs 2.4× faster than predicted because its controlled phases are diagonal gates.
 - **float32 costs almost nothing in accuracy and is 7× faster on a T4.** After 14,200 gates the infidelity is 1.6×10⁻¹¹. The visible error is a norm drift of 1.0×10⁻⁸ per gate, which cancels when probabilities are normalised. The 7× (not 2×) comes from the T4's weak float64 hardware.
@@ -78,35 +79,44 @@ State size per qubit count:
 
 ---
 
-## Earlier benchmark run (legacy data)
+## Benchmark results (NVIDIA T4, Google Colab)
 
-> **Read this first.** The `data/benchmark_results_*.json` files came from an earlier version of this suite, run on an NVIDIA T4. That version never actually changed the GPU precision. It set an environment variable that CUDA-Q does not read, so **both** files ran the GPU at CUDA-Q's default **float32**, while `qpp-cpu` always runs float64. That is why `benchmark_results_float32.json` and `benchmark_results_float64.json` match to within noise for the GPU. The sweep also stopped at 18 qubits, where the state is only 4 MiB. Re-run the current version (see [Quick start](#quick-start)) to get a like-for-like comparison at sizes where the GPU is actually loaded.
+Recorded with [`notebooks/run_on_colab.ipynb`](notebooks/run_on_colab.ipynb) on a **Tesla T4** (15 GiB) with a 2-vCPU Intel(R) Xeon(R) CPU @ 2.00GHz, CUDA-Q 0.15.1. Settings: 1,000 shots, median of 5 trials, float64 unless noted, HEA with 4 layers. The CPU stops scaling once one run takes over 15 s. Raw results are in `data/benchmark_results_*.json`; browse them with `streamlit run dashboard/app.py`.
 
-These runs predate the QFT circuit and the multi-layer HEA, so they only cover GHZ and a one-layer HEA.
+> The CPU column is CUDA-Q 0.15.1's `qpp-cpu`. NVIDIA has since rewritten its gate application on `main` ([#5993](https://github.com/NVIDIA/cuda-quantum/pull/5993)), so expect much smaller CPU-vs-GPU ratios once that ships.
 
-**HEA circuit (1 layer), 500 shots, median of 3 trials**
+| Qubits | GHZ CPU | GHZ GPU | GHZ speedup | HEA CPU | HEA GPU | HEA speedup | QFT CPU | QFT GPU | QFT speedup |
+|---|---|---|---|---|---|---|---|---|---|
+| 4 | 724 µs | 643 µs | 1.1× | 2.1 ms | 1.0 ms | 2.1× | 889 µs | 853 µs | 1.0× |
+| 10 | 3.2 ms | 796 µs | 4.0× | 28.2 ms | 2.1 ms | **14×** | 16.3 ms | 1.8 ms | 8.9× |
+| 14 | 66.6 ms | 946 µs | **70×** | 1.00 s | 3.1 ms | **319×** | 633.5 ms | 3.0 ms | **212×** |
+| 18 | 1.75 s | 2.4 ms | **734×** | 23.37 s | 5.3 ms | **4,370×** | 19.60 s | 5.5 ms | **3,559×** |
+| 22 | 45.79 s | 17.8 ms | **2,577×** | — | 56.0 ms | — | — | 35.7 ms | — |
+| 28 | — | 1.32 s | — | — | 4.44 s | — | — | 2.67 s | — |
 
-![HEA scaling](./reports/benchmark_chart_hea_float64.png)
-![HEA speedup](./reports/speedup_chart_hea_float64.png)
+![HEA scaling, CPU vs GPU](reports/benchmark_chart_hea_float64.png)
+![HEA speedup](reports/speedup_chart_hea_float64.png)
 
-**GHZ circuit**
+<details>
+<summary>More charts: GHZ and QFT, float32, evolution-only, noisy, sampling overhead</summary>
 
-![GHZ scaling](./reports/benchmark_chart_ghz_float64.png)
-![GHZ speedup](./reports/speedup_chart_ghz_float64.png)
+![GHZ scaling](reports/benchmark_chart_ghz_float64.png)
+![QFT scaling](reports/benchmark_chart_qft_float64.png)
+![QFT speedup](reports/speedup_chart_qft_float64.png)
+![HEA float32 scaling](reports/benchmark_chart_hea_float32.png)
+![HEA evolution only](reports/benchmark_chart_hea_float64_evolution.png)
+![Noisy HEA: density-matrix CPU vs GPU trajectories](reports/speedup_chart_hea_float64_noise0.005.png)
+![Sampling overhead, HEA](reports/sampling_overhead_hea_float64.png)
 
-| Qubits | HEA `qpp-cpu` | HEA `nvidia` | HEA speedup | GHZ `qpp-cpu` | GHZ `nvidia` | GHZ speedup |
-|---|---|---|---|---|---|---|
-| 4 | 0.73 ms | 0.81 ms | 0.9× | 0.60 ms | 0.96 ms | 0.6× |
-| 10 | 8.9 ms | 1.4 ms | 6.5× | 3.1 ms | 0.97 ms | 3.2× |
-| 14 | 224 ms | 1.9 ms | 120× | 75 ms | 1.1 ms | 68× |
-| 18 | 5.8 s | 2.5 ms | 2,337× | 2.5 s | 1.5 ms | 1,678× |
+</details>
 
-### What the data does and does not show
+### What the data shows
 
-- **Fixed overhead dominates small circuits.** At 4–6 qubits both backends take about 1 ms per `sample` call, and the CPU is sometimes slightly faster. Kernel launch and per-call costs swamp the actual math.
-- **The GPU is barely working at these sizes.** From 4 to 18 qubits its latency only grows about 3×, while the state grows 16,384×. A 4 MiB state cannot load a GPU. Its scaling curve only starts somewhere past 20 qubits, which the current default sweep (up to 26, with deeper circuits) covers.
-- **CPU latency grows faster than the state.** From 10 qubits on, `qpp-cpu` slows by 4–6× for every 2 qubits added. At 18 qubits a one-layer HEA takes about 6 s, far more than applying ~50 gates to 2¹⁸ amplitudes should cost. The source code points at gate application, not sampling. Sampling computes the probabilities once and then draws each shot with a binary search. But every gate goes through Quantum++'s generic `apply` ([QppCircuitSimulator.cpp:260](https://github.com/NVIDIA/cuda-quantum/blob/0.15.0/runtime/nvqir/qpp/QppCircuitSimulator.cpp#L260)), which copies the whole state and rebuilds multi-dimensional indices for every amplitude. The [research experiments](#research-experiments) measure both.
-- **`nvidia-mqpu` matched `nvidia`** in the old data because a plain `cudaq.sample` call always runs on QPU 0. The current version measures multi-GPU batch throughput instead.
+- **The GPU is faster at every size.** At 4 qubits the gap is only 1.0–2.1×, because both backends spend about a millisecond on per-call overhead. At the largest sizes the CPU reached, it is **2,577× for GHZ (22 qubits), 4,370× for HEA (18 qubits) and 3,559× for QFT (18 qubits)**.
+- **The GPU reaches 28 qubits** (a 4 GiB state) in 1.32 s for GHZ, 2.67 s for QFT and 4.44 s for HEA. From 22 qubits on, every 2 added qubits cost 4.2–4.3× more time, matching the state's 4× growth over two qubits: the memory-bound regime the [roofline experiment](docs/REPORT.md) measures directly.
+- **float32 is 5.2–6.7× faster than float64 at 28 qubits** on the T4, but only 1.03–1.07× at 16 qubits, where overhead dominates. This matches the precision experiment's 7.1× and its finding that float32's accuracy cost is negligible.
+- **1,000 shots are almost free at large sizes.** At the largest size each target reached, `sample()` takes 0.97–1.01× the time of the evolution alone, on both the CPU and the GPU.
+- **Noisy circuits:** GPU trajectory simulation is **921–23,296×** faster than the exact density-matrix CPU simulator at 8–10 qubits, and runs 12 noisy qubits in 32.6 ms–94.1 ms. The density-matrix run needed 210.00 s for 10 qubits (GHZ). These are different methods: the density matrix tracks the full mixed state (memory grows as 4ⁿ), while trajectories sample the noise shot by shot. They agree statistically for sampling, but they are not the same computation.
 
 ---
 
